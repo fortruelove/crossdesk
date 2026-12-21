@@ -66,8 +66,9 @@ jobs:
         run: |
           VERSION_REF="${GITHUB_REF##*/}"
           if [[ "$GITHUB_REPOSITORY" == "fortruelove/crossdesk" ]]; then
-            python3 scripts/version.py check client
             SOURCE_VERSION=$(python3 scripts/version.py show desktop --field version)
+            # Exercise tag validation on branch builds before publishing.
+            python3 scripts/version.py check client --release "v$SOURCE_VERSION"
             if [[ "$GITHUB_REF" == refs/tags/* && "$VERSION_REF" != "v$SOURCE_VERSION" ]]; then
               echo "::error::Use the source desktop version as the release tag: v$SOURCE_VERSION"
               exit 1

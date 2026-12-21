@@ -243,6 +243,16 @@ def check_tools(snapshot):
 
 
 def check_release(snapshot, version):
+    # A fork desktop revision is independent of the mobile build numbers and
+    # the upstream npm patch. All components must share the same base version.
+    desktop_tag = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", version)
+    if desktop_tag:
+        desktop = snapshot.state("desktop")["version"]
+        base = snapshot.state("client")["version"]
+        tools = check_tools(snapshot)
+        if desktop != desktop_tag[1] or client_release_versions(tools)[0] != base:
+            raise ValueError(f"Release {version} does not match desktop={desktop}, cli/mcp/dsh={tools}")
+        return
     base, expected = client_release_versions(re.sub(r"^(?:android-|ios-)?v", "", version))
     client = snapshot.state("client")["version"]
     tools = check_tools(snapshot)
