@@ -1,6 +1,7 @@
 #ifndef CROSSDESK_WINDOWS_AUTOSTART_TASK_H_
 #define CROSSDESK_WINDOWS_AUTOSTART_TASK_H_
 
+#include <functional>
 #include <string>
 
 namespace crossdesk::platform {
@@ -48,7 +49,8 @@ inline std::wstring EscapeTaskXml(const std::wstring& value) {
 
 inline std::wstring BuildAutostartTaskXml(const std::wstring& user_sid,
                                           const std::wstring& executable,
-                                          const std::wstring& directory) {
+                                          const std::wstring& directory,
+                                          const std::wstring& arguments = {}) {
   const auto sid = EscapeTaskXml(user_sid);
   // InteractiveToken keeps the GUI in this user's logged-in desktop and does
   // not store a password. A remote desktop client must also survive battery
@@ -70,23 +72,30 @@ inline std::wstring BuildAutostartTaskXml(const std::wstring& user_sid,
          L"<AllowHardTerminate>false</AllowHardTerminate>"
          L"<Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
          L"</Settings><Actions Context=\"CurrentUser\"><Exec><Command>" +
-         EscapeTaskXml(executable) + L"</Command><WorkingDirectory>" +
+         EscapeTaskXml(executable) + L"</Command>" +
+         (arguments.empty() ? L"" : L"<Arguments>" + EscapeTaskXml(arguments) + L"</Arguments>") +
+         L"<WorkingDirectory>" +
          EscapeTaskXml(directory) +
          L"</WorkingDirectory></Exec></Actions></Task>";
 }
 
-// Called at normal startup and by the installer after an upgrade. Only migrate
-// a legacy Run entry pointing to this executable, leaving other copies alone.
-bool MigrateLegacyAutostart(const std::string& app_name);
+// Complete the host handoff while the previous logon task can still be
+// restored. The legacy Run entry is removed only after the handoff succeeds.
+bool EnableAutostart(const std::string& app_name, const std::string& executable_path,
+                     const std::function<bool()>& finish_setup);
 
-// Installer cleanup: remove tasks for this executable across users, preserving
-// registrations belonging to other installation/portable directories.
+// Only remove registrations for the exact GUI path, including across users.
+// The service CLI targets the sibling GUI even if it can no longer start.
 bool RemoveInstalledAutostart(const std::string& app_name);
+bool RemoveInstalledAutostart(const std::string& app_name,
+                              const std::wstring& executable);
 
 // Read-only counterpart of RemoveInstalledAutostart. Includes disabled tasks
 // across users and this user's legacy Run entry for the current executable.
 // False means either a matching registration remains or a query failed.
 bool IsInstalledAutostartAbsent(const std::string& app_name);
+
+bool MigrateInstalledAutostart(const std::string& app_name, bool relocate_login_task);
 
 }  // namespace crossdesk::platform
 

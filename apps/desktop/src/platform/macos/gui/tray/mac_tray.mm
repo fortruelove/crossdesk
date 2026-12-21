@@ -23,6 +23,16 @@
 
 namespace crossdesk {
 
+namespace {
+constexpr unsigned char kDockIcon[] = {
+#include "crossdesk.icns.h"
+};
+
+constexpr unsigned char kStatusItemSvg[] = {
+#include "status_item.svg.h"
+};
+}  // namespace
+
 struct MacTrayImpl {
   explicit MacTrayImpl(::SDL_Window *window, std::string tray_tooltip,
                        int language_index_value)
@@ -30,6 +40,7 @@ struct MacTrayImpl {
         tooltip(std::move(tray_tooltip)),
         language_index(language_index_value),
         target([[CrossDeskMacTrayTarget alloc] initWithOwner:this]) {
+    ConfigureApplicationIcon();
     EnsureStatusItem();
     InstallReopenHandler();
   }
@@ -46,7 +57,10 @@ struct MacTrayImpl {
         tooltip(std::move(tray_tooltip)),
         language_index(language_index_value),
         target([[CrossDeskMacTrayTarget alloc] initWithOwner:this]) {
-    EnsureStatusItem();
+    ConfigureApplicationIcon();
+    // Winit brings every visible NSWindow forward at launch, including
+    // AppKit's status item replica. Wait for the first Slint tick.
+    status_item_pending = true;
     InstallReopenHandler();
   }
 
@@ -58,14 +72,22 @@ struct MacTrayImpl {
     target = nil;
   }
 
-  void MinimizeToTray() {
+  void CreatePendingStatusItem() {
+    if (std::exchange(status_item_pending, false)) EnsureStatusItem();
+  }
+
+  bool IsReady() const { return [status_item button] != nil; }
+
+  bool MinimizeToTray() {
     EnsureStatusItem();
+    if (!IsReady()) return false;
     if (hide_window) {
       hide_window();
     } else if (app_window) {
       SDL_HideWindow(app_window);
     }
     SyncDockVisibility();
+    return true;
   }
 
   void SyncDockVisibility() {
@@ -89,9 +111,23 @@ struct MacTrayImpl {
     if ([NSApp activationPolicy] != policy) {
       [NSApp setActivationPolicy:policy];
     }
+    if (has_window && !had_dock_window) {
+      NSDockTile *tile = [NSApp dockTile];
+      [tile display];
+      // The Dock can replace the first drawing with the executable's file icon
+      // while registering the tile. Redraw once after that transition.
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                     dispatch_get_main_queue(), ^{
+        if ([NSApp activationPolicy] == NSApplicationActivationPolicyRegular) {
+          [tile display];
+        }
+      });
+    }
+    had_dock_window = has_window;
   }
 
   void RemoveTrayIcon() {
+    status_item_pending = false;
     if (!status_item) {
       return;
     }
@@ -119,7 +155,7 @@ struct MacTrayImpl {
     }
 
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"CrossDesk"];
-    [menu setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+    menu.appearance = NSApp.appearance;
 
     NSString *show_main_window_title =
         NSStringFromUtf8(localization::show_main_window
@@ -186,15 +222,24 @@ struct MacTrayImpl {
     [NSApp activateIgnoringOtherApps:YES];
   }
 
-  void RequestReopen() { reopen_requested = true; }
-  bool TakeReopenRequest() {
+  void RequestReopen(NSAppleEventDescriptor *event) {
+    if (reopen_request == MacTray::ReopenRequest::MainWindow) return;
+    // Dock and Launch Services both send kAEReopenApplication. Only an icon
+    // click from the Dock should switch to a remote session.
+    const pid_t pid = [event attributeDescriptorForKeyword:keySenderPIDAttr].int32Value;
+    NSRunningApplication *sender = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    reopen_request = [sender.bundleIdentifier isEqualToString:@"com.apple.dock"]
+        ? MacTray::ReopenRequest::Dock : MacTray::ReopenRequest::MainWindow;
+  }
+
+  MacTray::ReopenRequest TakeReopenRequest() {
     if (!reopen_handler_ready) {
       // AppKit may replace handlers even after its did-finish-launching
       // notification. The first GUI tick runs after finishLaunching returns.
       InstallReopenHandler();
       reopen_handler_ready = true;
     }
-    return std::exchange(reopen_requested, false);
+    return std::exchange(reopen_request, MacTray::ReopenRequest::None);
   }
 
  private:
@@ -208,32 +253,34 @@ struct MacTrayImpl {
              andEventID:kAEReopenApplication];
   }
 
-  void EnsureStatusItem() {
-    if (status_item) {
-      return;
+  void ConfigureApplicationIcon() {
+    // Standalone builds need their own icon regardless of the launch directory.
+    NSData *dock_data = [NSData dataWithBytes:kDockIcon length:sizeof(kDockIcon)];
+    NSImage *dock_icon = [[NSImage alloc] initWithData:dock_data];
+    if (dock_icon) {
+      [NSApp setApplicationIconImage:dock_icon];
     }
+  }
 
-    // Unbundled development builds have no CFBundleIconFile, and winit's
-    // macOS window-icon setter is a no-op. Set the application icon explicitly
-    // so the Dock uses the logo instead of the generic executable icon.
-    NSImage *crossdesk_icon = LoadCrossDeskIcon();
-    if (crossdesk_icon) {
-      [NSApp setApplicationIconImage:crossdesk_icon];
-    }
+  void EnsureStatusItem() {
+    // --autostart can request minimization before the event loop starts.
+    if (status_item_pending || status_item) return;
 
     status_item = [[NSStatusBar systemStatusBar]
         statusItemWithLength:NSSquareStatusItemLength];
     NSStatusBarButton *button = [status_item button];
     if (!button) {
+      RemoveTrayIcon();
       return;
     }
 
     [button setToolTip:NSStringFromUtf8(tooltip)];
 
-    if (crossdesk_icon) {
-      NSImage *status_icon = [crossdesk_icon copy];
-      [status_icon setSize:NSMakeSize(18.0, 18.0)];
-      [status_icon setTemplate:NO];
+    NSData *image_data = [NSData dataWithBytes:kStatusItemSvg
+                                        length:sizeof(kStatusItemSvg)];
+    NSImage *status_icon = [[NSImage alloc] initWithData:image_data];
+    if (status_icon) {
+      [status_icon setTemplate:YES];
       [button setImage:status_icon];
       [button setImagePosition:NSImageOnly];
     } else {
@@ -249,71 +296,6 @@ struct MacTrayImpl {
     return [NSString stringWithUTF8String:text.c_str()];
   }
 
-  NSImage *LoadCrossDeskIcon() {
-    NSImage *icon = LoadIconFromBundleResource(@"crossdesk");
-    if (!icon) {
-      icon = LoadIconFromBundleResource(@"crossedesk");
-    }
-    if (!icon) {
-      icon = LoadIconFromDevelopmentPath();
-    }
-    if (!icon) {
-      icon = [NSApp applicationIconImage];
-    }
-    return icon;
-  }
-
-  NSImage *LoadIconFromBundleResource(NSString *resource_name) {
-    NSString *icon_path =
-        [[NSBundle mainBundle] pathForResource:resource_name ofType:@"icns"];
-    return LoadIconFromPath(icon_path);
-  }
-
-  NSImage *LoadIconFromDevelopmentPath() {
-    NSMutableArray<NSString *> *candidate_paths = [NSMutableArray array];
-
-    NSString *current_directory =
-        [[NSFileManager defaultManager] currentDirectoryPath];
-    [candidate_paths
-        addObject:[current_directory
-                      stringByAppendingPathComponent:
-                          @"apps/desktop/resources/macos/crossdesk.icns"]];
-
-    const char *base_path = SDL_GetBasePath();
-    if (base_path && base_path[0] != '\0') {
-      NSString *base_directory = NSStringFromUtf8(base_path);
-      [candidate_paths
-          addObject:[base_directory
-                        stringByAppendingPathComponent:
-                            @"apps/desktop/resources/macos/crossdesk.icns"]];
-      [candidate_paths
-          addObject:[base_directory
-                        stringByAppendingPathComponent:
-                            @"../../../../apps/desktop/resources/macos/"
-                             "crossdesk.icns"]];
-    }
-
-    for (NSString *candidate_path in candidate_paths) {
-      NSImage *icon = LoadIconFromPath(
-          [candidate_path stringByStandardizingPath]);
-      if (icon) {
-        return icon;
-      }
-    }
-
-    return nil;
-  }
-
-  NSImage *LoadIconFromPath(NSString *icon_path) {
-    if (![icon_path length]) {
-      return nil;
-    }
-    if (![[NSFileManager defaultManager] fileExistsAtPath:icon_path]) {
-      return nil;
-    }
-    return [[NSImage alloc] initWithContentsOfFile:icon_path];
-  }
-
   ::SDL_Window *app_window = nullptr;
   std::function<void()> show_window;
   std::function<void()> hide_window;
@@ -321,9 +303,11 @@ struct MacTrayImpl {
   std::function<void()> exit_app;
   std::string tooltip;
   int language_index = 0;
+  bool status_item_pending = false;
   NSStatusItem *status_item = nil;
   CrossDeskMacTrayTarget *target = nil;
-  bool reopen_requested = false;
+  bool had_dock_window = false;
+  MacTray::ReopenRequest reopen_request = MacTray::ReopenRequest::None;
   bool reopen_handler_ready = false;
 };
 
@@ -355,13 +339,17 @@ void MacActivateWindow(void *appkit_view) {
   [window makeKeyAndOrderFront:nil];
 }
 
-void MacTray::MinimizeToTray() { impl_->MinimizeToTray(); }
+void MacTray::CreatePendingStatusItem() { impl_->CreatePendingStatusItem(); }
+
+bool MacTray::IsReady() const { return impl_->IsReady(); }
+
+bool MacTray::MinimizeToTray() { return impl_->MinimizeToTray(); }
 
 void MacTray::SyncDockVisibility() { impl_->SyncDockVisibility(); }
 
 void MacTray::RemoveTrayIcon() { impl_->RemoveTrayIcon(); }
 
-bool MacTray::TakeReopenRequest() { return impl_->TakeReopenRequest(); }
+MacTray::ReopenRequest MacTray::TakeReopenRequest() { return impl_->TakeReopenRequest(); }
 
 }  // namespace crossdesk
 
@@ -387,9 +375,8 @@ bool MacTray::TakeReopenRequest() { return impl_->TakeReopenRequest(); }
 
 - (void)reopenApplication:(NSAppleEventDescriptor *)event
                withReply:(NSAppleEventDescriptor *)reply {
-  (void)event;
   (void)reply;
-  if (owner_) owner_->RequestReopen();
+  if (owner_) owner_->RequestReopen(event);
 }
 
 - (void)exitApplication:(id)sender {

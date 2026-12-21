@@ -14,13 +14,15 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     std::memcpy(response, text.data(), text.size());
     return static_cast<int>(text.size());
   };
-  if (stage == MiniRtcSignalExchangeStage::PrepareLogin) {
+  if (stage == MiniRtcSignalExchangeStagePrepareLogin) {
     phase_ = Phase::Idle;
     used_password_ = false;
     password_.clear();
     request_ = message;
-    const auto login = message.at("user_id").get<std::string>();
     if (!identity) return -1;  // Never fall back when local key storage fails.
+    auto expected = Recovery::RegisterOnce;
+    const auto login = recovery_.compare_exchange_strong(expected, Recovery::Idle)
+        ? std::string{} : message.at("user_id").get<std::string>();
     const auto at = login.find('@');
     request_["user_id"] = login.substr(0, at);
     if (at != std::string::npos) password_ = login.substr(at + 1);
@@ -60,6 +62,13 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
       const auto assigned = message.at("user_id").get<std::string>();
       const auto expected = request_.at("user_id").get<std::string>();
       if (assigned.empty() || (!expected.empty() && assigned != expected)) return -1;
+      recovery_ = Recovery::Idle;
+    }
+    if (message.at("status") == "fail" &&
+        message.value("error_code", "") == "AUTHENTICATION_FAILED" &&
+        !request_.at("user_id").get_ref<const std::string&>().empty()) {
+      auto expected = Recovery::Idle;
+      recovery_.compare_exchange_strong(expected, Recovery::Rejected);
     }
     password_.clear();
     request_.clear();

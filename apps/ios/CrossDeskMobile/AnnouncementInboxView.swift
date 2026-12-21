@@ -7,7 +7,7 @@ struct AnnouncementBadge: View {
         Image(systemName: "envelope")
             .font(.system(size: 18, weight: .semibold))
             .frame(width: 40, height: 40)
-            .background(Color(.secondarySystemGroupedBackground),
+            .background(MobileTheme.surface,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(alignment: .topTrailing) {
                 if inbox.state.unread > 0 {
@@ -48,18 +48,25 @@ struct AnnouncementInboxView: View {
 
     var body: some View {
         List {
-            if inbox.state.deleteFailed {
-                Text(NSLocalizedString("无法删除这条公告，请重试。", comment: ""))
-                    .foregroundStyle(.red)
-            }
-            if inbox.state.failed && session.announcementsConnected {
-                HStack {
-                    Text(NSLocalizedString("公告加载失败，请重试。", comment: ""))
-                    Spacer()
-                    Button(NSLocalizedString("重试", comment: "")) { session.refreshAnnouncements() }
-                        .disabled(!session.announcementsConnected)
+            Group {
+                if inbox.state.readSaveFailed {
+                    Text(NSLocalizedString("无法保存本地阅读状态，请重试。", comment: ""))
+                        .foregroundStyle(MobileTheme.error)
+                }
+                if inbox.state.deleteFailed {
+                    Text(NSLocalizedString("无法删除这条公告，请重试。", comment: ""))
+                        .foregroundStyle(MobileTheme.error)
+                }
+                if inbox.state.failed && session.announcementsConnected {
+                    HStack {
+                        Text(NSLocalizedString("公告加载失败，请重试。", comment: ""))
+                        Spacer()
+                        Button(NSLocalizedString("重试", comment: "")) { session.refreshAnnouncements() }
+                            .disabled(!session.announcementsConnected)
+                    }
                 }
             }
+            .listRowBackground(MobileTheme.surface)
             Section {
                 ForEach(inbox.state.items) { item in
                     NavigationLink(value: HomeDestination.announcement(
@@ -73,11 +80,11 @@ struct AnnouncementInboxView: View {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text(verbatim: item.title)
                                     .fontWeight(item.read ? .regular : .semibold)
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(MobileTheme.ink)
                                     .lineLimit(2)
                                 Text(AnnouncementDate.string(item))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(MobileTheme.secondary)
                             }
                         }
                         .padding(.vertical, 5)
@@ -101,15 +108,32 @@ struct AnnouncementInboxView: View {
                 } else if inbox.state.loaded && inbox.state.total == 0 &&
                             !inbox.state.failed && session.announcementsConnected {
                     Text(NSLocalizedString("暂无公告", comment: ""))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MobileTheme.secondary)
                         .frame(maxWidth: .infinity, minHeight: 120)
                 }
             } header: {
-                Text(String(format: NSLocalizedString("共 %1$@ 条 · %2$@ 条未读", comment: ""), String(describing: inbox.state.total), String(describing: inbox.state.unread)))
+                HStack(spacing: 8) {
+                    Text(String(format: NSLocalizedString("共 %1$@ 条 · %2$@ 条未读", comment: ""), String(describing: inbox.state.total), String(describing: inbox.state.unread)))
+                    Spacer(minLength: 0)
+                    if inbox.state.unread > 0 {
+                        Button(action: inbox.markAllRead) {
+                            Text(NSLocalizedString("全部已读", comment: ""))
+                                .font(.subheadline.weight(.medium))
+                                .multilineTextAlignment(.trailing)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(minHeight: 44)
+                .textCase(nil)
             }
+            .listRowBackground(MobileTheme.surface)
         }
         .readableContentWidth()
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .mobileListBackground()
         .navigationTitle(NSLocalizedString("通知公告", comment: ""))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -160,11 +184,19 @@ struct AnnouncementDetailView: View {
                         .font(.title2.weight(.semibold))
                     Text("\(AnnouncementDate.string(item)) · \(NSLocalizedString(item.read ? "已读" : "未读", comment: ""))")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MobileTheme.secondary)
                     if inbox.state.readSaveFailed {
                         Text(NSLocalizedString("无法保存本地阅读状态，请重试。", comment: ""))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(MobileTheme.error)
                         Button(NSLocalizedString("重试保存阅读状态", comment: "")) { inbox.markRead(item) }
+                    }
+                    if item.body.isEmpty {
+                        if inbox.state.loading { ProgressView() }
+                        else if inbox.connected {
+                            Button(NSLocalizedString("重试", comment: "")) { inbox.markRead(item) }
+                        } else {
+                            Text(NSLocalizedString("连接服务器后可获取最新公告。", comment: ""))
+                        }
                     }
                     Text(AnnouncementText.format(item.body))
                         .textSelection(.enabled)
@@ -179,11 +211,12 @@ struct AnnouncementDetailView: View {
                 .readableContentWidth()
             } else {
                 Text(NSLocalizedString("这条公告已更新或删除，请返回公告列表查看。", comment: ""))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(MobileTheme.secondary)
                     .padding(20)
                     .readableContentWidth()
             }
         }
+        .background(MobileTheme.canvas.ignoresSafeArea())
         .navigationTitle(NSLocalizedString("公告详情", comment: ""))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

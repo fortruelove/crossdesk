@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "clipboard.h"
 #include "displays.h"
 #include "SDL3/SDL.h"
 #include "audio.h"
@@ -6,6 +7,7 @@
 #include "platform/autostart_backend.h"
 #include "platform/harmony/harmony_autostart.h"
 #include "platform.h"
+#include <database/pasteboard/oh_pasteboard.h>
 #include <multimodalinput/oh_input_manager.h>
 #include <chrono>
 #include <atomic>
@@ -20,6 +22,12 @@ std::mutex event_mutex;
 std::deque<SDL_Event> events;
 thread_local std::string service_error;
 std::atomic<crossdesk::HarmonyAutostartStatus> autostart_status{crossdesk::HarmonyAutostartStatus::checking};
+bool SetKeepScreenOn(bool active) {
+  const auto result = Request({{"op", "keepScreenOn"}, {"active", active}});
+  if (result.value("ok", false)) return true;
+  service_error = result.value("message", "Could not change the Harmony window power setting");
+  return false;
+}
 bool AudioFormat(const SDL_AudioSpec* spec) {
   return spec && spec->freq == 48000 && spec->channels == 1 && spec->format == SDL_AUDIO_S16;
 }
@@ -70,6 +78,15 @@ const SDL_DisplayMode* SDL_GetCurrentDisplayMode(SDL_DisplayID id) {
   }
   return nullptr;
 }
+bool SDL_EnableScreenSaver() { return SetKeepScreenOn(false); }
+bool SDL_DisableScreenSaver() { return SetKeepScreenOn(true); }
+float SDL_GetDisplayContentScale(SDL_DisplayID id) {
+  for (const auto& display : ReadDisplays(Environment())) {
+    if (display.SdlId() == id) return display.density;
+  }
+  return 0.0f;
+}
+
 SDL_DisplayID SDL_GetPrimaryDisplay() {
   const auto displays = ReadDisplays(Environment());
   return displays.empty() ? 0 : displays.front().SdlId();
@@ -147,6 +164,16 @@ const char* tinyfd_openFileDialog(const char* title, const char*, int, const cha
   return result.empty() ? nullptr : result.c_str();
 }
 namespace crossdesk {
+// Only metadata is needed on the transport thread. Do not ask the ArkTS
+// thread to read clipboard data or wait for its queued update notification.
+uint64_t Clipboard::ChangeCount() {
+  auto* board = OH_Pasteboard_Create();
+  if (!board) return 0;
+  const auto count = OH_Pasteboard_GetChangeCount(board);
+  OH_Pasteboard_Destroy(board);
+  return count;
+}
+
 HarmonyAutostartStatus GetHarmonyAutostartStatus() { return autostart_status.load(); }
 void SetHarmonyAutostartStatus(HarmonyAutostartStatus status) { autostart_status = status; }
 void RefreshHarmonyAutostartStatus() {

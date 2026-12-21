@@ -1,7 +1,4 @@
-// clang-format off
 #include <Windows.h>
-#include <TlHelp32.h>
-// clang-format on
 #include <WtsApi32.h>
 #include <libyuv.h>
 #include <sddl.h>
@@ -22,17 +19,19 @@
 #include <utility>
 #include <vector>
 
+#include "absolute_mouse_coordinates.h"
 #include "interactive_desktop.h"
 #include "named_pipe_deadline.h"
 #include "path_manager.h"
 #include "platform/path_backend.h"
 #include "rd_log.h"
 #include "session_helper_shared.h"
+#include "session_ui_processes.h"
 #include "secure_text_input.h"
 #include "secure_desktop_dxgi_capture.h"
 #include "secure_desktop_wgc_capture.h"
 #include "capture_backend_policy.h"
-#include "secure_desktop_frame_pacer.h"
+#include "capture_frame_pacer.h"
 #include "secure_desktop_nv12_cache.h"
 #include "service_lifetime.h"
 #include "shutdown_order.h"
@@ -42,12 +41,9 @@
 #include "usbmmidd_virtual_display.h"
 #include "windows_cursor_state.h"
 #include "cursor_draw.h"
-#include "dxgi_cursor_state.h"
-#include "windows_input_marker.h"
+#include "windows_keyboard_input.h"
 #include "windows_text_input.h"
-#include "windows_key_metadata.h"
 #include "../windows_thread_dpi.h"
-#include "../privacy/privacy_cursor_guard.h"
 
 namespace {
 
@@ -78,7 +74,9 @@ struct HelperState {
   bool lock_app_visible = false;
   bool logon_ui_visible = false;
   bool consent_ui_visible = false;
+  bool ui_processes_complete = false;
   bool secure_desktop_active = false;
+  HWND foreground_window = nullptr;
   ULONGLONG started_at_tick = 0;
   ULONGLONG last_update_tick = 0;
 };
@@ -91,6 +89,7 @@ struct SecureCaptureRequest : crossdesk::SharedCaptureConfiguration {
 };
 
 struct SecureMouseRequest {
+  bool relative = false;
   int x = 0;
   int y = 0;
   int wheel = 0;
@@ -107,6 +106,7 @@ struct SecureSharedCaptureState {
   uint8_t* frame_view = nullptr;
   uint32_t sequence = 0;
   std::atomic<ULONGLONG> last_owner_refresh{0};
+  std::atomic<int> frame_rate{30};
   // Last member: joins/cleans the producer before any captured state is destroyed.
   crossdesk::SharedCaptureLifecycle lifecycle;
 };
@@ -146,7 +146,7 @@ void InitializeHelperLogger() {
     const auto initialize = [&](const std::filesystem::path& log_path) {
       if (log_path.empty() || !path_manager.CreateDirectories(log_path)) return false;
       try {
-        InitLogger(log_path.string());
+        InitLogger(log_path);
         // Creating a directory does not prove its existing log is writable.
         // Force lazy sink creation here so an access failure can be recovered.
         get_logger();
@@ -206,15 +206,15 @@ DWORD WaitForSessionHelperStateChange(HANDLE stop_event,
   }
 
   const DWORD handle_count = static_cast<DWORD>(wait_handles.size());
-  const DWORD wait_result = MsgWaitForMultipleObjects(
-      handle_count, wait_handles.empty() ? nullptr : wait_handles.data(), FALSE,
-      kSessionHelperStatePollMs, QS_ALLINPUT);
-  if (wait_result == WAIT_OBJECT_0 + handle_count) {
+  // A working hook wakes us on desktop changes. Status requests refresh
+  // independently, so idle message traffic need not trigger a process scan.
+  for (;;) {
+    const DWORD wait_result = MsgWaitForMultipleObjects(
+        handle_count, wait_handles.empty() ? nullptr : wait_handles.data(), FALSE,
+        INFINITE, QS_ALLINPUT);
+    if (wait_result != WAIT_OBJECT_0 + handle_count) return wait_result;
     PumpSessionHelperMessages();
-    return WAIT_TIMEOUT;
   }
-
-  return wait_result;
 }
 
 std::wstring Utf8ToWide(const std::string& value) {
@@ -286,47 +286,6 @@ InputDesktopInfo GetInputDesktopInfo() {
   return info;
 }
 
-bool IsProcessRunningInCurrentSession(const wchar_t* executable_name,
-                                      DWORD session_id) {
-  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) {
-    return false;
-  }
-
-  PROCESSENTRY32W entry{};
-  entry.dwSize = sizeof(entry);
-  bool found = false;
-  if (Process32FirstW(snapshot, &entry)) {
-    do {
-      if (_wcsicmp(entry.szExeFile, executable_name) != 0) {
-        continue;
-      }
-
-      DWORD process_session_id = 0xFFFFFFFF;
-      if (ProcessIdToSessionId(entry.th32ProcessID, &process_session_id) &&
-          process_session_id == session_id) {
-        found = true;
-        break;
-      }
-    } while (Process32NextW(snapshot, &entry));
-  }
-
-  CloseHandle(snapshot);
-  return found;
-}
-
-bool IsLogonUiRunningInCurrentSession(DWORD session_id) {
-  return IsProcessRunningInCurrentSession(L"LogonUI.exe", session_id);
-}
-
-bool IsConsentUiRunningInCurrentSession(DWORD session_id) {
-  return IsProcessRunningInCurrentSession(L"Consent.exe", session_id);
-}
-
-bool IsLockAppRunningInCurrentSession(DWORD session_id) {
-  return IsProcessRunningInCurrentSession(L"LockApp.exe", session_id);
-}
-
 bool QuerySessionLockState(DWORD session_id, bool* session_locked_out) {
   if (session_locked_out == nullptr) {
     return false;
@@ -394,18 +353,12 @@ std::string BuildErrorJson(const char* error, DWORD error_code = 0) {
   return json.dump();
 }
 
-void UpdateHelperState(HelperState* helper_state) {
-  if (helper_state == nullptr) {
-    return;
-  }
-
+// Serialize event and IPC probes so an older observation cannot overwrite a
+// desktop switch that occurred while enumerating processes.
+void UpdateHelperStateLocked(HelperState* helper_state) {
   const ULONGLONG sample_started = GetTickCount64();
-  bool lock_app_process_running =
-      IsLockAppRunningInCurrentSession(helper_state->session_id);
-  bool logon_ui_visible =
-      IsLogonUiRunningInCurrentSession(helper_state->session_id);
-  bool consent_ui_visible =
-      IsConsentUiRunningInCurrentSession(helper_state->session_id);
+  helper_state->foreground_window = GetForegroundWindow();
+  const auto processes = crossdesk::QuerySessionUiProcesses(helper_state->session_id);
   // Process enumeration can straddle an unlock. Observe the input desktop
   // afterwards, and expose the sample's start time for service-side rejection.
   InputDesktopInfo desktop_info = GetInputDesktopInfo();
@@ -414,20 +367,56 @@ void UpdateHelperState(HelperState* helper_state) {
   bool session_locked = false;
   if (!QuerySessionLockState(helper_state->session_id, &session_locked)) {
     session_locked =
-        lock_app_process_running || logon_ui_visible || secure_desktop_active;
+        processes.lock_app || processes.logon || secure_desktop_active;
   }
-  const bool lock_app_visible = session_locked && lock_app_process_running;
+  const bool lock_app_visible = session_locked && processes.lock_app;
 
-  std::lock_guard<std::mutex> lock(helper_state->mutex);
+  if (!helper_state->last_update_tick ||
+      helper_state->input_desktop_name != desktop_info.name ||
+      helper_state->input_desktop_available != desktop_info.available ||
+      helper_state->input_desktop_error_code != desktop_info.error_code ||
+      helper_state->session_locked != session_locked ||
+      helper_state->lock_app_visible != lock_app_visible ||
+      helper_state->logon_ui_visible != processes.logon ||
+      helper_state->consent_ui_visible != processes.consent ||
+      helper_state->secure_desktop_active != secure_desktop_active) {
+    const bool credential_ui_visible = IsCredentialUiVisible(
+        session_locked, processes.logon, processes.consent,
+        desktop_info.available, secure_desktop_active);
+    LOG_INFO(
+        "Session helper state: session_id={}, input_desktop='{}', "
+        "input_desktop_available={}, input_desktop_error={}, "
+        "session_locked={}, lock_app_visible={}, logon_ui_running={}, "
+        "consent_ui_visible={}, secure_desktop_active={}, stage={}",
+        helper_state->session_id, desktop_info.name, desktop_info.available,
+        desktop_info.error_code, session_locked, lock_app_visible,
+        processes.logon, processes.consent, secure_desktop_active,
+        DetermineInteractiveStage(lock_app_visible, credential_ui_visible,
+                                  secure_desktop_active));
+  }
   helper_state->session_locked = session_locked;
   helper_state->input_desktop_available = desktop_info.available;
   helper_state->input_desktop_error_code = desktop_info.error_code;
   helper_state->input_desktop_name = desktop_info.name;
   helper_state->lock_app_visible = lock_app_visible;
-  helper_state->logon_ui_visible = logon_ui_visible;
-  helper_state->consent_ui_visible = consent_ui_visible;
+  helper_state->logon_ui_visible = processes.logon;
+  helper_state->consent_ui_visible = processes.consent;
+  helper_state->ui_processes_complete = processes.complete;
   helper_state->secure_desktop_active = secure_desktop_active;
   helper_state->last_update_tick = sample_started;
+}
+
+bool NeedsHelperStateRefresh(const HelperState& state) {
+  const auto age = GetTickCount64() - state.last_update_tick;
+  if (age >= kSessionHelperStatePollMs) return true;
+  if (age < crossdesk::kActiveSessionPollMs) return false;
+
+  // Reuse a stable user desktop for at most one second. A UAC prompt can
+  // take focus on Default without triggering a desktop switch.
+  return !state.ui_processes_complete || !state.input_desktop_available ||
+         state.session_locked || state.secure_desktop_active ||
+         state.consent_ui_visible || state.foreground_window != GetForegroundWindow() ||
+         !crossdesk::IsDefaultDesktopReceivingInput();
 }
 
 std::string BuildHelperStatusResponse(HelperState* helper_state) {
@@ -437,6 +426,7 @@ std::string BuildHelperStatusResponse(HelperState* helper_state) {
 
   Json json;
   std::lock_guard<std::mutex> lock(helper_state->mutex);
+  if (NeedsHelperStateRefresh(*helper_state)) UpdateHelperStateLocked(helper_state);
   const bool credential_ui_visible = IsCredentialUiVisible(
       helper_state->session_locked, helper_state->logon_ui_visible,
       helper_state->consent_ui_visible,
@@ -455,6 +445,7 @@ std::string BuildHelperStatusResponse(HelperState* helper_state) {
   json["lock_app_visible"] = helper_state->lock_app_visible;
   json["logon_ui_visible"] = helper_state->logon_ui_visible;
   json["consent_ui_visible"] = helper_state->consent_ui_visible;
+  json["ui_processes_complete"] = helper_state->ui_processes_complete;
   json["secure_desktop_active"] = helper_state->secure_desktop_active;
   json["credential_ui_visible"] = credential_ui_visible;
   json["unlock_ui_visible"] = unlock_ui_visible;
@@ -472,7 +463,7 @@ std::string BuildHelperStatusResponse(HelperState* helper_state) {
 }
 
 // Driver install and monitor plug/unplug take seconds. They run on a worker
-// so the status pipe (polled by the service every second) stays responsive;
+// so the status pipe stays responsive;
 // the GUI polls the status command until |busy| clears.
 struct VirtualDisplayJobState {
   std::mutex mutex;
@@ -481,6 +472,11 @@ struct VirtualDisplayJobState {
   // Monitors this helper plugged and has not yet unplugged. Unplug releases
   // only these, so a monitor the user plugged for other software survives.
   int plugged_by_helper = 0;
+  int plugged_for_privacy = 0;
+  crossdesk::UsbmmiddPlug privacy_plug;
+  int& OwnedMonitors(bool for_privacy) {
+    return for_privacy ? plugged_for_privacy : plugged_by_helper;
+  }
   // An unplug that arrived while a plug was running; the plug worker honours
   // it on completion so a cancelled session never leaves a monitor behind.
   bool unplug_queued = false;
@@ -538,26 +534,44 @@ std::string BuildVirtualDisplayStatusResponse(VirtualDisplayJobState* job) {
 }
 
 std::string StartVirtualDisplayJob(
-    VirtualDisplayJobState* job, const char* action,
+    VirtualDisplayJobState* job, const char* action, bool for_privacy,
     std::function<bool(std::string*)> work) {
   std::lock_guard<std::mutex> lock(job->mutex);
   if (job->busy) return BuildErrorJson("virtual_display_busy");
   // A finished worker no longer touches the mutex; joining under it is safe.
   if (job->worker.joinable()) job->worker.join();
   job->busy = true;
+  job->unplug_queued = false;
   job->last_action = action;
   job->last_error.clear();
   LOG_INFO("Session helper virtual display job started: {}", action);
-  job->worker = std::thread([job, action, work = std::move(work)]() {
+  job->worker = std::thread([job, action, for_privacy, work = std::move(work)]() {
     std::string error;
-    const bool ok = work(&error);
+    bool ok = work(&error);
+    // Consume cancellation and publish completion under the same lock. An
+    // unplug that arrives later will start its own job and see the final count.
+    std::unique_lock<std::mutex> lock(job->mutex);
+    int& owned = job->OwnedMonitors(for_privacy);
+    if (job->unplug_queued && owned > 0) {
+      const int count = owned;
+      lock.unlock();
+      std::string release_error;
+      const bool released = crossdesk::ReleaseUsbmmiddDisplays(
+          count, &release_error, for_privacy ? &job->privacy_plug : nullptr);
+      lock.lock();
+      if (released) owned = 0;
+      else {
+        ok = false;
+        error = release_error;
+      }
+    }
+    job->unplug_queued = false;
     if (ok) {
       LOG_INFO("Session helper virtual display job finished: {}", action);
     } else {
       LOG_WARN("Session helper virtual display job failed: {}, error={}",
                action, error);
     }
-    std::lock_guard<std::mutex> lock(job->mutex);
     job->busy = false;
     job->last_error = ok ? std::string() : (error.empty() ? "unknown" : error);
   });
@@ -575,8 +589,10 @@ std::string HandleVirtualDisplayCommand(const std::string& command,
   if (command == crossdesk::kCrossDeskVirtualDisplayStatusCommand) {
     return BuildVirtualDisplayStatusResponse(job);
   }
+  const bool privacy_unplug = command == crossdesk::kCrossDeskPrivacyDisplayUnplugCommand;
+  const bool unplug = privacy_unplug || command == crossdesk::kCrossDeskVirtualDisplayUnplugCommand;
   const bool mutating =
-      command == crossdesk::kCrossDeskVirtualDisplayUnplugCommand ||
+      unplug ||
       command.rfind(crossdesk::kCrossDeskVirtualDisplayPlugCommandPrefix, 0) ==
           0;
   if (mutating && !IsTrustedVirtualDisplayClient(pipe)) {
@@ -586,10 +602,10 @@ std::string HandleVirtualDisplayCommand(const std::string& command,
     return BuildErrorJson("virtual_display_client_not_allowed",
                           ERROR_ACCESS_DENIED);
   }
-  if (command == crossdesk::kCrossDeskVirtualDisplayUnplugCommand) {
+  if (unplug) {
     {
       std::lock_guard<std::mutex> lock(job->mutex);
-      if (job->busy && job->last_action == "plug") {
+      if (job->busy && job->last_action == (privacy_unplug ? "privacy-plug" : "plug")) {
         job->unplug_queued = true;
         Json json;
         json["ok"] = true;
@@ -598,52 +614,30 @@ std::string HandleVirtualDisplayCommand(const std::string& command,
         return json.dump();
       }
     }
-    return StartVirtualDisplayJob(job, "unplug", [job](std::string* error) {
+    return StartVirtualDisplayJob(job, "unplug", privacy_unplug, [job, privacy_unplug](std::string* error) {
       int count = 0;
       {
         std::lock_guard<std::mutex> lock(job->mutex);
-        count = job->plugged_by_helper;
+        count = job->OwnedMonitors(privacy_unplug);
       }
-      if (!crossdesk::ReleaseUsbmmiddDisplays(count, error)) return false;
+      if (!crossdesk::ReleaseUsbmmiddDisplays(count, error, privacy_unplug ? &job->privacy_plug : nullptr))
+        return false;
       std::lock_guard<std::mutex> lock(job->mutex);
-      job->plugged_by_helper = 0;
+      job->OwnedMonitors(privacy_unplug) = 0;
       return true;
     });
   }
   crossdesk::VirtualDisplayMode mode;
-  if (crossdesk::ParseVirtualDisplayPlugCommand(command, &mode)) {
-    return StartVirtualDisplayJob(job, "plug", [job, mode](std::string* error) {
-      {
-        // This job only starts when no other job runs, so any unplug queued
-        // behind an earlier plug has already been honoured.
-        std::lock_guard<std::mutex> lock(job->mutex);
-        job->unplug_queued = false;
-      }
+  const bool for_privacy = command == crossdesk::kCrossDeskPrivacyDisplayPlugCommand ||
+      crossdesk::ParseVirtualDisplayPlugCommand(command, &mode, true);
+  if (for_privacy || crossdesk::ParseVirtualDisplayPlugCommand(command, &mode)) {
+    const char* action = for_privacy ? "privacy-plug" : "plug";
+    return StartVirtualDisplayJob(job, action, for_privacy, [job, mode, for_privacy](std::string* error) {
       int plugged = 0;
-      const bool ok = crossdesk::ProvisionUsbmmiddDisplay(mode, &plugged, error);
-      int to_release = 0;
-      {
-        std::lock_guard<std::mutex> lock(job->mutex);
-        job->plugged_by_helper += plugged;
-        if (job->unplug_queued) {
-          job->unplug_queued = false;
-          to_release = job->plugged_by_helper;
-        }
-      }
-      if (to_release > 0) {
-        LOG_INFO("Session helper virtual display: releasing {} monitor(s) "
-                 "for an unplug queued during the plug",
-                 to_release);
-        std::string release_error;
-        if (crossdesk::ReleaseUsbmmiddDisplays(to_release, &release_error)) {
-          std::lock_guard<std::mutex> lock(job->mutex);
-          job->plugged_by_helper = 0;
-        } else {
-          LOG_WARN("Session helper virtual display: queued unplug failed, "
-                   "error={}",
-                   release_error);
-        }
-      }
+      const bool ok = crossdesk::ProvisionUsbmmiddDisplay(
+          mode, &plugged, error, for_privacy ? &job->privacy_plug : nullptr, for_privacy);
+      std::lock_guard<std::mutex> lock(job->mutex);
+      job->OwnedMonitors(for_privacy) += plugged;
       return ok;
     });
   }
@@ -872,22 +866,6 @@ bool EnsureThreadInteractiveDesktopForStage(
   return false;
 }
 
-bool PreferSideSpecificVkInjection(int key_code) {
-  switch (key_code) {
-    case VK_LSHIFT:
-    case VK_RSHIFT:
-    case VK_LCONTROL:
-    case VK_RCONTROL:
-    case VK_LMENU:
-    case VK_RMENU:
-    case VK_LWIN:
-    case VK_RWIN:
-      return true;
-    default:
-      return false;
-  }
-}
-
 InputInjectionResult InjectKeyboardInput(
     int key_code, bool is_down, uint32_t scan_code, bool extended,
     const std::string& interactive_stage,
@@ -904,49 +882,11 @@ InputInjectionResult InjectKeyboardInput(
                              desktop_switch);
   }
 
-  INPUT input = {0};
-  input.type = INPUT_KEYBOARD;
-  input.ki.dwExtraInfo = static_cast<ULONG_PTR>(
-      crossdesk::kInjectedKeyboardInputMarker);
+  INPUT input =
+      crossdesk::BuildWindowsKeyboardInput(key_code, is_down, scan_code,
+                                           extended);
 
-  if (scan_code == 0) {
-    crossdesk::LookupWindowsKeyMetadataFromVk(key_code, &scan_code, &extended);
-  }
-  const bool prefer_vk = PreferSideSpecificVkInjection(key_code);
-  const UINT resolved_scan_code =
-      scan_code != 0
-          ? static_cast<UINT>(scan_code & 0xFF) | (extended ? 0xE000u : 0u)
-          : MapVirtualKeyW(static_cast<UINT>(key_code), MAPVK_VK_TO_VSC_EX);
-
-  if (scan_code != 0 && !prefer_vk) {
-    input.ki.wVk = 0;
-    input.ki.wScan = static_cast<WORD>(scan_code & 0xFF);
-    input.ki.dwFlags |= KEYEVENTF_SCANCODE;
-    if (extended) {
-      input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-    }
-  } else {
-    input.ki.wVk = static_cast<WORD>(key_code);
-
-    if (prefer_vk && resolved_scan_code != 0) {
-      input.ki.wScan = static_cast<WORD>(resolved_scan_code & 0xFF);
-      if ((resolved_scan_code & 0xFF00) != 0) {
-        input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-      }
-    } else if (resolved_scan_code != 0) {
-      input.ki.wVk = 0;
-      input.ki.wScan = static_cast<WORD>(resolved_scan_code & 0xFF);
-      input.ki.dwFlags |= KEYEVENTF_SCANCODE;
-      if ((resolved_scan_code & 0xFF00) != 0) {
-        input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-      }
-    }
-  }
-
-  if (!is_down) {
-    input.ki.dwFlags |= KEYEVENTF_KEYUP;
-  }
-
+  SetLastError(ERROR_SUCCESS);
   UINT sent = SendInput(1, &input, sizeof(INPUT));
   if (sent != 1) {
     const DWORD error = GetLastError();
@@ -1108,15 +1048,16 @@ bool ParseSecureInputMouseCommand(const std::string& command,
     return false;
   }
 
-  if (command.rfind(crossdesk::kCrossDeskSecureInputMouseCommandPrefix, 0) !=
-      0) {
+  request_out->relative = command.rfind(crossdesk::kCrossDeskRelativeMouseCommandPrefix, 0) == 0;
+  if (!request_out->relative && command.rfind(crossdesk::kCrossDeskSecureInputMouseCommandPrefix, 0) != 0) {
     return false;
   }
   request_out->interactive_stage.clear();
   request_out->interactive_desktop.clear();
 
-  const size_t x_begin =
-      std::strlen(crossdesk::kCrossDeskSecureInputMouseCommandPrefix);
+  const size_t x_begin = request_out->relative
+      ? sizeof(crossdesk::kCrossDeskRelativeMouseCommandPrefix) - 1
+      : sizeof(crossdesk::kCrossDeskSecureInputMouseCommandPrefix) - 1;
   size_t separator = command.find(':', x_begin);
   if (separator == std::string::npos) {
     return false;
@@ -1266,18 +1207,6 @@ bool ParseSecureInputCaptureStartCommand(const std::string& command,
   return request_out->width > 0 && request_out->height > 0;
 }
 
-LONG NormalizeAbsoluteMouseCoordinate(int value, int origin, int size) {
-  if (size <= 1) {
-    return 0;
-  }
-
-  const int clamped_value =
-      (std::max)(origin, (std::min)(value, origin + size - 1));
-  const long long relative_value =
-      static_cast<long long>(clamped_value - origin) * 65535;
-  return static_cast<LONG>(relative_value / (size - 1));
-}
-
 INPUT BuildAbsoluteMouseMoveInput(int x, int y) {
   INPUT input = {0};
   input.type = INPUT_MOUSE;
@@ -1289,35 +1218,29 @@ INPUT BuildAbsoluteMouseMoveInput(int x, int y) {
   const int virtual_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
   input.mi.dx =
-      NormalizeAbsoluteMouseCoordinate(x, virtual_left, virtual_width);
+      crossdesk::NormalizeAbsoluteMouseCoordinate(x, virtual_left, virtual_width);
   input.mi.dy =
-      NormalizeAbsoluteMouseCoordinate(y, virtual_top, virtual_height);
+      crossdesk::NormalizeAbsoluteMouseCoordinate(y, virtual_top, virtual_height);
   input.mi.dwFlags =
       MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
   return input;
 }
 
-InputInjectionResult InjectMouseInput(const SecureMouseRequest& request) {
-  ScopedInteractiveDesktop desktop;
-  DesktopSwitchDetails desktop_switch;
-  if (!EnsureThreadInteractiveDesktopForStage(request.interactive_stage,
-                                              request.interactive_desktop,
-                                              &desktop,
-                                              &desktop_switch)) {
-    const DWORD error = GetLastError();
-    return BuildInputFailure("switch_interactive_desktop_failed",
-                             error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE,
-                             desktop_switch);
-  }
-
+std::vector<INPUT> BuildMouseInputs(const SecureMouseRequest& request) {
   std::vector<INPUT> inputs;
-  inputs.push_back(BuildAbsoluteMouseMoveInput(request.x, request.y));
+  if (!request.relative)
+    inputs.push_back(BuildAbsoluteMouseMoveInput(request.x, request.y));
 
   INPUT action_input = {0};
   action_input.type = INPUT_MOUSE;
   action_input.mi.dwExtraInfo = crossdesk::kInjectedMouseInputMarker;
   switch (request.flag) {
     case 0:
+      if (request.relative) {
+        action_input.mi.dx = request.x;
+        action_input.mi.dy = request.y;
+        action_input.mi.dwFlags = MOUSEEVENTF_MOVE;
+      }
       break;
     case 1:
       action_input.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
@@ -1339,21 +1262,57 @@ InputInjectionResult InjectMouseInput(const SecureMouseRequest& request) {
       break;
     case 7:
       action_input.mi.dwFlags = MOUSEEVENTF_WHEEL;
-      action_input.mi.mouseData = request.wheel * 120;
+      action_input.mi.mouseData = static_cast<DWORD>(request.wheel) * WHEEL_DELTA;
       break;
     case 8:
       action_input.mi.dwFlags = MOUSEEVENTF_HWHEEL;
-      action_input.mi.mouseData = request.wheel * 120;
+      action_input.mi.mouseData = static_cast<DWORD>(request.wheel) * WHEEL_DELTA;
+      break;
+    case crossdesk::kServiceBackDown:
+    case crossdesk::kServiceBackUp:
+    case crossdesk::kServiceForwardDown:
+    case crossdesk::kServiceForwardUp: {
+      const bool down = request.flag == crossdesk::kServiceBackDown ||
+                        request.flag == crossdesk::kServiceForwardDown;
+      const bool back = request.flag == crossdesk::kServiceBackDown ||
+                        request.flag == crossdesk::kServiceBackUp;
+      action_input.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+      action_input.mi.mouseData = back ? XBUTTON1 : XBUTTON2;
+      break;
+    }
+    case crossdesk::kServicePreciseWheelVertical:
+    case crossdesk::kServicePreciseWheelHorizontal:
+      action_input.mi.dwFlags = request.flag == crossdesk::kServicePreciseWheelVertical
+                                    ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
+      action_input.mi.mouseData = static_cast<DWORD>(request.wheel);
       break;
     default:
-      action_input.mi.dwFlags = 0;
-      break;
+      return {};
   }
 
   if (action_input.mi.dwFlags != 0) {
     inputs.push_back(action_input);
   }
+  return inputs;
+}
 
+InputInjectionResult InjectMouseInput(const SecureMouseRequest& request) {
+  ScopedInteractiveDesktop desktop;
+  DesktopSwitchDetails desktop_switch;
+  if (!EnsureThreadInteractiveDesktopForStage(request.interactive_stage,
+                                              request.interactive_desktop,
+                                              &desktop,
+                                              &desktop_switch)) {
+    const DWORD error = GetLastError();
+    return BuildInputFailure("switch_interactive_desktop_failed",
+                             error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE,
+                             desktop_switch);
+  }
+  auto inputs = BuildMouseInputs(request);
+  if (inputs.empty()) {
+    return BuildInputFailure("invalid_mouse_flag", ERROR_INVALID_PARAMETER, desktop_switch);
+  }
+  SetLastError(ERROR_SUCCESS);
   UINT sent =
       SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
   if (sent != inputs.size()) {
@@ -1373,10 +1332,10 @@ std::vector<uint8_t> BuildTextResponseBytes(const std::string& response) {
 // Own the desktop before its capture objects, and release those objects before
 // restoring the original desktop. Shared and pipe capture use the same order.
 struct SecureDesktopCaptureResources {
+  explicit SecureDesktopCaptureResources(const std::atomic<int>* frame_rate = nullptr)
+      : live_frame_rate(frame_rate) {}
+  const std::atomic<int>* const live_frame_rate;
   ScopedInteractiveDesktop desktop;
-  // Destroy before releasing the bound desktop, after capture objects.
-  std::unique_ptr<crossdesk::PrivacyCursorGuard> cursor_guard;
-  bool cursor_hidden = false;
   HDC screen_dc = nullptr;
   HDC mem_dc = nullptr;
   HBITMAP dib = nullptr;
@@ -1413,7 +1372,7 @@ struct SecureDesktopCaptureResources {
     return false;
   }
 
-  bool Initialize(const SecureCaptureRequest& request, bool shared = false) {
+  bool Initialize(const SecureCaptureRequest& request) {
     const auto fallback = DesktopNameForInteractiveStage(
         request.interactive_stage, request.interactive_desktop);
     if (!desktop.Bind(fallback.empty() ? L"Winlogon" : fallback)) {
@@ -1422,19 +1381,6 @@ struct SecureDesktopCaptureResources {
     if (!desktop.IsReceivingInput()) {
       SetLastError(ERROR_REQUIRES_INTERACTIVE_WINDOWSTATION);
       return Fail("inactive_capture_desktop");
-    }
-    if (shared && !request.show_cursor && request.owner_process) {
-      cursor_guard = std::make_unique<crossdesk::PrivacyCursorGuard>();
-      std::string cursor_error;
-      cursor_hidden = cursor_guard->Start(cursor_error,
-          L"winsta0\\" + desktop.name(), request.owner_process.get());
-      if (cursor_hidden) {
-        LOG_INFO("Secure capture: system cursor hidden on '{}'; native controller draws it",
-                 WideToUtf8(desktop.name()));
-      } else {
-        LOG_WARN("Secure capture: cursor exclusion unavailable: {}", cursor_error);
-        cursor_guard.reset();
-      }
     }
     return true;
   }
@@ -1463,19 +1409,6 @@ struct SecureDesktopCaptureResources {
 
   bool Capture(const SecureCaptureRequest& request, bool wait_for_first_frame = false) {
     frame_pending = false;
-    if (cursor_hidden) {
-      std::string cursor_error;
-      if (!cursor_guard->Healthy(cursor_error)) {
-        cursor_hidden = false;
-        cursor_guard.reset();
-        dxgi.reset();
-        wgc.reset();
-        next_gpu_attempt = 0;
-        wgc_attempted = false;
-        LOG_WARN("Secure capture: cursor helper stopped; restoring captured cursor: {}",
-                 cursor_error);
-      }
-    }
     const ULONGLONG now = GetTickCount64();
     const bool retry_gpu = now >= next_gpu_attempt;
     if (retry_gpu) {
@@ -1521,7 +1454,7 @@ struct SecureDesktopCaptureResources {
       } else if (backend == crossdesk::ScreenCaptureMethod::Wgc) {
         if (!wgc && !wgc_attempted) {
           wgc_attempted = true;
-          auto candidate = std::make_unique<crossdesk::SecureDesktopWgcCapture>();
+          auto candidate = std::make_unique<crossdesk::SecureDesktopWgcCapture>(live_frame_rate);
           const int result = candidate->Initialize(request.left, request.top, request.width,
                   request.height, request.fps, request.show_cursor);
           if (result == 0) {
@@ -1564,12 +1497,10 @@ struct SecureDesktopCaptureResources {
     if (GetCursorInfo(&cursor)) {
       static thread_local crossdesk::WindowsCursorState cursor_state;
       crossdesk::CursorState state{};
-      // MagShowSystemCursor hides the pointer without clearing CURSOR_SHOWING.
-      // A successfully hidden pointer is separate, regardless of the driver's
-      // usual software-cursor default on Winlogon.
-      const bool embedded = using_wgc ? wgc->CursorEmbedded()
-          : !(cursor_hidden || crossdesk::SharedDxgiCursorState().PrivacyCursorHidden()) &&
-                using_dxgi && dxgi->CursorEmbedded(cursor);
+      // Preserve the host's pointer on UAC and sign-in screens. Suppress the
+      // controller's pointer only when the backend already includes it.
+      const bool embedded = (using_dxgi && dxgi->CursorEmbedded(cursor)) ||
+                            (using_wgc && wgc->CursorEmbedded());
       cursor_state.Sample(cursor, embedded, &state);
       cursor_snapshot.valid = 1;
       cursor_snapshot.visible = state.visible;
@@ -1692,7 +1623,7 @@ void SecureDesktopSharedCaptureThread(SecureSharedCaptureState* capture_state) {
   }
 
   crossdesk::ScopedWindowsPhysicalCoordinates physical_coordinates;
-  crossdesk::SecureDesktopFramePacer pacer(request.fps);
+  crossdesk::CaptureFramePacer pacer;
   std::unique_ptr<SecureDesktopCaptureResources> capture;
   ULONGLONG last_error_tick = 0;
   auto stats_started = std::chrono::steady_clock::now();
@@ -1712,7 +1643,7 @@ void SecureDesktopSharedCaptureThread(SecureSharedCaptureState* capture_state) {
           "converted_frames={}, reused_frames={}",
           frame_count / elapsed, capture_ms / frame_count,
           convert_ms / frame_count, publish_ms / frame_count, request.width,
-          request.height, request.fps, dxgi_frames, dxgi_updates, wgc_frames,
+          request.height, capture_state->frame_rate.load(), dxgi_frames, dxgi_updates, wgc_frames,
           frame_count - dxgi_frames - wgc_frames, converted_frames,
           frame_count - converted_frames);
     }
@@ -1739,8 +1670,8 @@ void SecureDesktopSharedCaptureThread(SecureSharedCaptureState* capture_state) {
       capture.reset();
     }
     if (!capture) {
-      capture = std::make_unique<SecureDesktopCaptureResources>();
-      if (!capture->Initialize(request, true)) {
+      capture = std::make_unique<SecureDesktopCaptureResources>(&capture_state->frame_rate);
+      if (!capture->Initialize(request)) {
         const DWORD error = capture->error_code;
         capture.reset();
         const ULONGLONG now = GetTickCount64();
@@ -1819,7 +1750,7 @@ void SecureDesktopSharedCaptureThread(SecureSharedCaptureState* capture_state) {
     }
 
     if (capture) {
-      pacer.Wait(frame_started);
+      pacer.Wait(frame_started, capture_state->frame_rate.load(std::memory_order_relaxed));
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -1923,6 +1854,7 @@ std::vector<uint8_t> PrepareSecureDesktopSharedCapture(
   capture_state->frame_view = frame_view;
   capture_state->sequence = 0;
   capture_state->request = request;
+  capture_state->frame_rate.store(request.fps, std::memory_order_relaxed);
   capture_state->last_owner_refresh.store(GetTickCount64(), std::memory_order_relaxed);
 
   return {};
@@ -1946,12 +1878,14 @@ std::vector<uint8_t> StartSecureDesktopSharedCapture(
       },
       [&] {
         // A timed-out caller may retry a start that already succeeded.
-        const bool reuse = capture_state->request == request &&
+        const bool reuse = capture_state->request.SameSurface(request) &&
             capture_state->request.owner_pid == request.owner_pid &&
             capture_state->request.owner_process &&
             WaitForSingleObject(capture_state->request.owner_process.get(), 0) == WAIT_TIMEOUT;
-        if (reuse)
+        if (reuse) {
+          capture_state->frame_rate.store(request.fps, std::memory_order_relaxed);
           capture_state->last_owner_refresh.store(GetTickCount64(), std::memory_order_relaxed);
+        }
         return reuse;
       });
   if (result == crossdesk::SharedCaptureLifecycle::StartResult::ShuttingDown) {
@@ -2024,9 +1958,9 @@ std::vector<uint8_t> HandleSecureInputHelperCommand(
     if (!inject_result.ok) {
       LOG_WARN(
           "Secure input helper input failed for key_code={}, is_down={}, "
-          "scan_code={}, extended={}, error='{}', stage='{}', target='{}', "
+          "extended={}, error='{}', stage='{}', target='{}', "
           "current='{}', code={}",
-          key_code, is_down, scan_code, extended, inject_result.error,
+          key_code, is_down, extended, inject_result.error,
           interactive_stage, inject_result.desktop.target_desktop,
           inject_result.desktop.current_desktop, inject_result.error_code);
       return BuildTextResponseBytes(BuildInputFailureJson(inject_result).dump());
@@ -2037,7 +1971,7 @@ std::vector<uint8_t> HandleSecureInputHelperCommand(
     json["injected"] = "keyboard";
     json["key_code"] = key_code;
     json["is_down"] = is_down;
-    json["scan_code"] = scan_code;
+    if (key_code != VK_PACKET) json["scan_code"] = scan_code;
     json["extended"] = extended;
     json["stage"] = interactive_stage;
     json["interactive_desktop"] = interactive_desktop;
@@ -2301,8 +2235,6 @@ int main(int argc, char* argv[]) {
   helper_state.session_id = current_session_id;
   helper_state.process_id = GetCurrentProcessId();
   helper_state.started_at_tick = GetTickCount64();
-  UpdateHelperState(&helper_state);
-
   EnsureSessionHelperMessageQueue();
   HANDLE desktop_switch_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   HWINEVENTHOOK desktop_switch_hook = nullptr;
@@ -2323,76 +2255,12 @@ int main(int argc, char* argv[]) {
              GetLastError());
   }
 
+  UpdateHelperStateLocked(&helper_state);
   VirtualDisplayJobState virtual_display_job;
   std::thread ipc_thread(HelperIpcServerLoop, stop_event, current_session_id,
                          &helper_state, &virtual_display_job);
 
-  std::string last_desktop_name;
-  bool last_lock_app = false;
-  bool last_logon_ui = false;
-  bool last_consent_ui = false;
-  bool last_secure_desktop = false;
-  bool last_session_locked = false;
-  bool last_input_desktop_available = false;
-  DWORD last_input_desktop_error = ERROR_SUCCESS;
-  std::string last_stage;
   while (true) {
-    UpdateHelperState(&helper_state);
-
-    std::string desktop_name;
-    bool session_locked = false;
-    bool input_desktop_available = false;
-    DWORD input_desktop_error = ERROR_SUCCESS;
-    bool lock_app_visible = false;
-    bool logon_ui_running = false;
-    bool consent_ui_visible = false;
-    bool secure_desktop_active = false;
-    {
-      std::lock_guard<std::mutex> lock(helper_state.mutex);
-      desktop_name = helper_state.input_desktop_name;
-      session_locked = helper_state.session_locked;
-      input_desktop_available = helper_state.input_desktop_available;
-      input_desktop_error = helper_state.input_desktop_error_code;
-      lock_app_visible = helper_state.lock_app_visible;
-      logon_ui_running = helper_state.logon_ui_visible;
-      consent_ui_visible = helper_state.consent_ui_visible;
-      secure_desktop_active = helper_state.secure_desktop_active;
-    }
-    const bool credential_ui_visible =
-        IsCredentialUiVisible(session_locked, logon_ui_running,
-                              consent_ui_visible,
-                              input_desktop_available,
-                              secure_desktop_active);
-    std::string stage = DetermineInteractiveStage(
-        lock_app_visible, credential_ui_visible, secure_desktop_active);
-
-    if (desktop_name != last_desktop_name ||
-        input_desktop_available != last_input_desktop_available ||
-        input_desktop_error != last_input_desktop_error ||
-        session_locked != last_session_locked ||
-        lock_app_visible != last_lock_app ||
-        logon_ui_running != last_logon_ui ||
-        consent_ui_visible != last_consent_ui ||
-        secure_desktop_active != last_secure_desktop || stage != last_stage) {
-      LOG_INFO(
-          "Session helper state: session_id={}, input_desktop='{}', "
-          "input_desktop_available={}, input_desktop_error={}, "
-          "session_locked={}, lock_app_visible={}, logon_ui_running={}, "
-          "consent_ui_visible={}, secure_desktop_active={}, stage={}",
-          current_session_id, desktop_name, input_desktop_available,
-          input_desktop_error, session_locked, lock_app_visible,
-          logon_ui_running, consent_ui_visible, secure_desktop_active, stage);
-      last_desktop_name = desktop_name;
-      last_input_desktop_available = input_desktop_available;
-      last_input_desktop_error = input_desktop_error;
-      last_session_locked = session_locked;
-      last_lock_app = lock_app_visible;
-      last_logon_ui = logon_ui_running;
-      last_consent_ui = consent_ui_visible;
-      last_secure_desktop = secure_desktop_active;
-      last_stage = stage;
-    }
-
     DWORD wait_result =
         WaitForSessionHelperStateChange(stop_event, desktop_switch_event);
     if (stop_event != nullptr && wait_result == WAIT_OBJECT_0) {
@@ -2402,10 +2270,11 @@ int main(int argc, char* argv[]) {
       LOG_WARN("Session helper wait failed, error={}", GetLastError());
       break;
     }
-    if (wait_result != WAIT_TIMEOUT && wait_result != WAIT_OBJECT_0 &&
-        wait_result != WAIT_OBJECT_0 + 1) {
+    if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_OBJECT_0 + 1) {
       break;
     }
+    std::lock_guard lock(helper_state.mutex);
+    UpdateHelperStateLocked(&helper_state);
   }
 
   if (ipc_thread.joinable()) {

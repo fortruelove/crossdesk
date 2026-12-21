@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <controller_files.h>
+#include <first_frame_retry.h>
 #include <deque>
 #include <minirtc.h>
 #include <mutex>
@@ -59,7 +60,11 @@ struct SessionOptions {
   int preview_width = 1920, preview_height = 1080;
   int quality = 2, max_bitrate_bps = 6000000;
   bool hardware_acceleration = false;
+  bool force_relay = false;
   std::chrono::seconds timeout{30};
+  std::string diagnostic_directory;
+  std::string network_proxy, proxy_username, proxy_password;
+  std::string cache_directory;
 };
 // All public methods except the destructor run on one owner thread. Call Tick
 // regularly. Library callbacks only enqueue bounded events or copy one frame.
@@ -146,7 +151,7 @@ private:
   uint64_t generation_ = 0;
   uint32_t preview_request_ = 0, preview_ack_ = 0;
   bool control_ = false, preview_supported_ = false, resolution_ = false;
-  bool fps15_ = false, bandwidth_ = false, text_supported_ = false;
+  bool high_frame_rate_ = false, fps15_ = false, bandwidth_ = false, text_supported_ = false;
   bool preview_accepted_ = false;
   HostPlatform host_platform_ = HostPlatform::Unknown;
   std::vector<HostDisplay> displays_;
@@ -159,7 +164,9 @@ private:
   bool stopping_ = true, overflow_ = false;
   uint64_t callback_generation_ = 0;
   int callback_display_ = 0;
-  MiniRtcNetTrafficStats network_{};
+  bool first_frame_received_ = false;
+  FirstFrameRetry first_frame_retry_;
+  MiniRtcNetTrafficStats network_ = MiniRtcEmptyNetTrafficStats();
   MiniRtcTraversalMode traversal_ = MiniRtcTraversalUnknown;
   LatestFrame frames_;
   bool audio_enabled_ = false;

@@ -39,12 +39,17 @@ class ServerSettingsTest(unittest.TestCase):
             self.model,
             r'try SignalServerConfiguration\.saveCustom\(server\)\s*'
             r'\} catch \{\s*return false\s*\}\s*'
-            r'customServer = server\s*if applyImmediately \{ configureBridge\(\) \}',
+            r'customServer = server[\s\S]*?if applyImmediately \{ configureBridge\(\) \}',
         )
 
     def test_storage_is_written_before_publishing_the_active_server(self):
         self.assertIn('write(to: destination, options: .atomic)', self.model)
-        self.assertIn('guard session.setCustomServer(', self.settings)
+        self.assertIn('guard session.setNetworkSettings(', self.settings)
+        commit = self.model.split("func setNetworkSettings(", 1)[1].split("func configureBridge()", 1)[0]
+        self.assertLess(commit.index("try SignalServerConfiguration.saveCustom(server)"),
+                        commit.index("customServer = server"))
+        self.assertIn("UserDefaults.standard.set(proxy, forKey: Self.proxyKey)", commit)
+        self.assertIn("history = selected", commit)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires the Apple Swift runtime")
@@ -52,7 +57,10 @@ class SignalServerPersistenceTest(unittest.TestCase):
     def test_migrate_reopen_and_return_to_default(self):
         source = Path(__file__).resolve().parents[1] / "CrossDeskMobile/RemoteSessionModel.swift"
         code = source.read_text(encoding="utf-8").split("struct SignalServerConfiguration:", 1)[1]
-        code = code.split("final class RemoteSessionModel:", 1)[0]
+        code = code.split("\n}\n", 1)[0] + "\n}\n"
+        # The persistence fixture does not need the RTC bridge or the history store.
+        code = "\n".join(line for line in code.splitlines()
+                         if not line.strip().startswith(("var historyEndpoint:", "var history:")))
         with tempfile.TemporaryDirectory(prefix="crossdesk-signal-server-test-") as tmp:
             root = Path(tmp)
             settings = root / "SignalServerConfiguration.swift"

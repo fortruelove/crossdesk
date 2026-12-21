@@ -11,6 +11,8 @@
 #include <string>
 #include <string_view>
 
+#include "config_center/slint_backend_preference.h"
+
 namespace crossdesk {
 
 struct SlintBackendSelection {
@@ -58,11 +60,17 @@ constexpr bool PreferSoftwareForWindowsOpenGl(std::string_view renderer) {
   return model == "130T" || model == "140T" || model == "130V" ||
          model == "140V" || model == "B370" || model == "B390";
 }
+inline constexpr int kSlintProbeNoFrame = 2;
+inline constexpr int kSlintProbeWindows10Radeon = 649;
 
 // Call before creating any Slint components. The executable's main() must
 // dispatch kSlintRendererProbeArgument before services, settings or the daemon.
 SlintBackendSelection ConfigureWindowsSlintBackend(
+    SlintBackendPreference preference = SlintBackendPreference::automatic,
     uint32_t probe_timeout_ms = 10000);
+
+// Call on the UI thread when applying the resolved interface language.
+void ConfigureWindowsSlintFontFallback(std::string_view locale);
 
 // Internal child-process entry point; never call in the main application.
 int RunSlintRendererProbe(bool require_software = false);

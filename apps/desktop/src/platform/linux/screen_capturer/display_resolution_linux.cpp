@@ -29,12 +29,12 @@ struct ModeState {
   std::vector<RROutput> outputs;
 };
 
-// Each transaction owns a connection and a short server grab. This keeps a
-// hotplug or another settings client from invalidating a checked output before
-// the mode switch, and also lets restoration outlive the capture connection.
+// Grab the server only for mode changes that must validate and modify the same
+// outputs atomically. Enumeration can use RandR's cached configuration.
+enum class RandrAccess { Read, Change };
 class RandrSession {
  public:
-  explicit RandrSession(const char* address = nullptr)
+  explicit RandrSession(RandrAccess access, const char* address = nullptr)
       : display(IsWaylandSession() ? nullptr : XOpenDisplay(address)) {
     if (!display) return;
     trap = std::make_unique<ScopedX11ErrorTrap>(display);
@@ -44,10 +44,12 @@ class RandrSession {
         !XRRQueryVersion(display, &major, &minor) ||
         major < 1 || (major == 1 && minor < 3)) return;
     root = DefaultRootWindow(display);
-    XGrabServer(display);
-    grabbed = true;
-    XRRSelectInput(display, root, RRScreenChangeNotifyMask);
-    resources.reset(XRRGetScreenResources(display, root));
+    if (access == RandrAccess::Change) {
+      XGrabServer(display);
+      grabbed = true;
+      XRRSelectInput(display, root, RRScreenChangeNotifyMask);
+    }
+    resources.reset(XRRGetScreenResourcesCurrent(display, root));
   }
   ~RandrSession() {
     resources.reset();
@@ -155,6 +157,12 @@ DisplayResolution ModeSize(const XRRModeInfo& mode, Rotation rotation) {
 double RefreshRate(const XRRModeInfo& mode) {
   if (!mode.hTotal || !mode.vTotal) return 0;
   return double(mode.dotClock) / mode.hTotal / mode.vTotal;
+}
+
+DisplayModeRecord::Mode ModeSignature(const XRRModeInfo& mode, Rotation rotation) {
+  return {mode.width, mode.height, mode.dotClock, mode.hSyncStart, mode.hSyncEnd,
+          mode.hTotal, mode.hSkew, mode.vSyncStart, mode.vSyncEnd, mode.vTotal,
+          mode.modeFlags, rotation};
 }
 
 std::vector<RRMode> Choices(const RandrSession& session, const ModeState& state) {
@@ -317,12 +325,23 @@ bool ResolveChange(const RandrSession& session,
          session.trap->SyncAndGetError() == 0;
 }
 
+const XRRModeInfo* RequestedMode(const RandrSession& session, const ModeState& state,
+                                 const DisplayResolution& requested) {
+  const auto choices = Choices(session, state);
+  if (session.trap->SyncAndGetError()) return nullptr;
+  for (const auto id : choices) {
+    const auto* mode = session.FindMode(id);
+    if (mode && ModeSize(*mode, state.rotation) == requested) return mode;
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 std::vector<DisplayResolutionInfo> QueryLinuxDisplayResolutions(
     const std::vector<DisplayInfo>& displays) {
   if (displays.empty()) return {};
-  RandrSession session;
+  RandrSession session(RandrAccess::Read);
   if (!session.resources) return {};
   std::vector<DisplayResolutionInfo> result;
   for (int i = 0; i < int(displays.size()) && i < kMaxResolutionDisplays; ++i) {
@@ -344,15 +363,58 @@ std::vector<DisplayResolutionInfo> QueryLinuxDisplayResolutions(
 }
 
 bool ApplyLinuxDisplayResolution(const std::vector<DisplayInfo>& displays,
-                                 const DisplayResolutionChange& change) {
-  RandrSession session;
+                                 const DisplayResolutionChange& change,
+                                 const BeforeDisplayModeChange& before) {
+  // Do not block the X server on disk I/O. Revalidate identity and timings
+  // under the server grab after persisting the intended transition.
+  DisplayModeRecord record;
+  if (before) {
+    RandrSession session(RandrAccess::Read);
+    ModeState state;
+    if (!ResolveChange(session, displays, change, state)) return false;
+    const auto* current = session.FindMode(state.mode);
+    const auto* target = RequestedMode(session, state, change.resolution);
+    if (!current || !target) return false;
+    if (target->id == state.mode) return true;
+    const auto screen = CurrentScreen(session);
+    if (session.trap->SyncAndGetError()) return false;
+    record = {ModeSignature(*current, state.rotation), ModeSignature(*target, state.rotation),
+              {screen.width, screen.height, screen.mm_width, screen.mm_height}};
+  }
+  if (before && !before(record)) return false;
+  RandrSession session(RandrAccess::Change);
   ModeState state;
   if (!ResolveChange(session, displays, change, state)) return false;
-  const auto choices = Choices(session, state);
-  if (session.trap->SyncAndGetError()) return false;
-  for (auto mode : choices) {
-    if (ModeSize(*session.FindMode(mode), state.rotation) == change.resolution)
-      return mode == state.mode || ChangeMode(session, state, mode);
+  const auto* current = session.FindMode(state.mode);
+  const auto* target = RequestedMode(session, state, change.resolution);
+  if (!current || !target) return false;
+  if (before && (ModeSignature(*current, state.rotation) != record.original ||
+                 ModeSignature(*target, state.rotation) != record.applied)) return false;
+  return target->id == state.mode || ChangeMode(session, state, target->id);
+}
+
+bool RecoverLinuxDisplayResolution(const std::string& key, const DisplayModeRecord& record) {
+  RandrSession session(RandrAccess::Change);
+  if (!session.resources) return false;
+  for (int i = 0; i < session.resources->noutput; ++i) {
+    const auto id = session.resources->outputs[i];
+    const auto output = session.GetOutput(id);
+    if (!output || !output->crtc) continue;
+    ModeState state;
+    std::string current_key;
+    if (!session.Resolve(id, std::string(output->name, output->nameLen), state, current_key) ||
+        current_key != key) continue;
+    const auto* current = session.FindMode(state.mode);
+    if (!current || session.trap->SyncAndGetError()) return false;
+    if (!record.Matches(ModeSignature(*current, state.rotation))) return true;
+    const auto& size = record.screen;
+    const ScreenSize screen{size[0], size[1], size[2], size[3]};
+    for (int index = 0; index < session.resources->nmode; ++index) {
+      const auto& mode = session.resources->modes[index];
+      if (ModeSignature(mode, state.rotation) == record.original)
+        return ChangeMode(session, state, mode.id, &screen);
+    }
+    return false;
   }
   return false;
 }
@@ -360,7 +422,7 @@ bool ApplyLinuxDisplayResolution(const std::vector<DisplayInfo>& displays,
 std::function<bool()> CaptureLinuxDisplayResolution(
     const std::vector<DisplayInfo>& displays,
     const DisplayResolutionChange& change) {
-  RandrSession session;
+  RandrSession session(RandrAccess::Change);
   ModeState original;
   if (!ResolveChange(session, displays, change, original)) return {};
   const auto screen = CurrentScreen(session);
@@ -368,7 +430,7 @@ std::function<bool()> CaptureLinuxDisplayResolution(
   const auto display = displays[change.display_id];
   const auto key = change.display_key;
   return [address, display, key, original, screen] {
-    RandrSession session(address.c_str());
+    RandrSession session(RandrAccess::Change, address.c_str());
     ModeState current;
     std::string current_key;
     if (!session.Resolve(reinterpret_cast<uintptr_t>(display.handle),

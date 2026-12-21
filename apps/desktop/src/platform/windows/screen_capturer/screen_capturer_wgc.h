@@ -2,7 +2,9 @@
 #define _SCREEN_CAPTURER_WGC_H_
 
 #include <atomic>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -10,6 +12,7 @@
 
 #include "screen_capturer.h"
 #include "wgc_session.h"
+#include "wgc_plugin_api.h"
 #include "wgc_session_impl.h"
 
 namespace crossdesk {
@@ -17,7 +20,7 @@ namespace crossdesk {
 class ScreenCapturerWgc : public ScreenCapturer,
                           public WgcSession::wgc_session_observer {
  public:
-  ScreenCapturerWgc();
+  ScreenCapturerWgc(CrossDeskWgcReadFrameRate read_rate = nullptr, const void* context = nullptr);
   ~ScreenCapturerWgc();
 
  public:
@@ -28,16 +31,24 @@ class ScreenCapturerWgc : public ScreenCapturer,
   int Start(bool show_cursor) override;
   int Stop() override;
   int SetCursorCapture(bool enabled);
+  void SetPointerRefresh(bool enabled) {
+    if (refresh_pointer_.exchange(enabled) != enabled) FrameAvailable();
+  }
 
   int Pause(int monitor_index) override;
   int Resume(int monitor_index) override;
 
-  std::vector<DisplayInfo> GetDisplayInfoList() { return display_info_list_; }
+  std::vector<DisplayInfo> GetDisplayInfoList() override {
+    std::lock_guard lock(displays_mutex_);
+    return display_info_list_;
+  }
 
-  int SwitchTo(int monitor_index);
+  int SwitchTo(int monitor_index) override;
   int ResetToInitialMonitor() override;
 
-  void OnFrame(const WgcSession::wgc_session_frame& frame, int id);
+  void OnFrame(const WgcSession::wgc_session_frame& frame, int id) override;
+  void FrameAvailable() override { SetEvent(frame_event_->get()); }
+  void RepeatFrame(int id) override;
 
  protected:
   void CleanUp();
@@ -45,8 +56,9 @@ class ScreenCapturerWgc : public ScreenCapturer,
   int StartSessions(bool show_cursor);
 
  private:
-  HMONITOR monitor_;
-  MONITORINFOEX monitor_info_;
+  void RefreshDisplayBounds(bool resized);
+  std::chrono::steady_clock::time_point next_display_check_{};
+  std::mutex displays_mutex_;
   std::vector<DisplayInfo> display_info_list_;
   int monitor_index_ = 0;
   int initial_monitor_index_ = 0;
@@ -63,9 +75,17 @@ class ScreenCapturerWgc : public ScreenCapturer,
   std::vector<WgcSessionInfo> sessions_;
 
   std::atomic_bool running_{false};
+  std::atomic_bool refresh_pointer_{false};
   std::atomic_bool inited_{false};
 
   int fps_ = 60;
+  CrossDeskWgcReadFrameRate read_rate_;
+  const void* rate_context_;
+  std::thread sampling_thread_;
+  std::shared_ptr<winrt::handle> frame_event_ =
+      std::make_shared<winrt::handle>(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+  int cached_monitor_ = -1;
+  bool cached_cursor_embedded_ = false;
 
   cb_desktop_data on_data_ = nullptr;
 

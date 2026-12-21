@@ -25,6 +25,8 @@ class ScreenCapturerSck : public ScreenCapturer {
 
  public:
   int Init(const int fps, cb_desktop_data cb) override;
+  const char* CaptureMethod() const override { return "ScreenCaptureKit"; }
+  void SetCaptureFrameRate(int fps) override;
   void SetPrivacyController(PrivacyController* privacy) override;
   int Destroy() override;
   int Start(bool show_cursor) override;
@@ -37,6 +39,8 @@ class ScreenCapturerSck : public ScreenCapturer {
   int ResetToInitialMonitor() override;
 
   std::vector<DisplayInfo> GetDisplayInfoList() override;
+
+  bool RefreshIdleDisplays(const std::function<bool(size_t)>& accept) override;
 
   void OnFrame();
 

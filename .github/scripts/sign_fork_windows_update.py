@@ -11,28 +11,19 @@ import re
 from update_version_manifest import sign_update
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version")
-    parser.add_argument("installer", type=Path)
-    args = parser.parse_args()
-
-    version = args.version
-    filename = f"crossdesk-win-x64-{version}.exe"
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version):
-        parser.error("expected a numeric fork release version")
-    if args.installer.name != filename:
-        parser.error(f"expected installer named {filename}")
-    size = args.installer.stat().st_size
+def sign_package(artifact: Path, version: str, platform: str, filename: str):
+    if artifact.name != filename:
+        raise ValueError(f"expected package named {filename}")
+    size = artifact.stat().st_size
     if not 0 < size <= 2 * 1024**3:
-        parser.error("installer size is outside the updater's supported range")
-    with args.installer.open("rb") as installer:
+        raise ValueError("package size is outside the updater's supported range")
+    with artifact.open("rb") as installer:
         checksum = hashlib.file_digest(installer, "sha256").hexdigest()
 
     payload = json.dumps(
         {
             "schema": 1,
-            "platform": "windows-x64",
+            "platform": platform,
             "version": version,
             "filename": filename,
             "url": (
@@ -44,11 +35,30 @@ def main():
         },
         separators=(",", ":"),
     )
-    envelope = sign_update(
+    return sign_update(
         payload,
         os.environ["CROSSDESK_UPDATE_PRIVATE_KEY"],
         os.environ["CROSSDESK_UPDATE_PUBLIC_KEY"],
     )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version")
+    parser.add_argument("installer", type=Path)
+    parser.add_argument("--linux", type=Path, help="Include the amd64 DEB in this release")
+    args = parser.parse_args()
+
+    version = args.version
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version):
+        parser.error("expected a numeric fork release version")
+    # Preserve the final line consumed by 1.7.7.2. Each platform independently
+    # verifies the exact payload that binds its own filename, URL and hash.
+    envelope = sign_package(args.installer, version, "windows-x64",
+                            f"crossdesk-win-x64-{version}.exe")
+    if args.linux:
+        envelope["linux-amd64"] = sign_package(args.linux, version, "linux-amd64",
+                                               f"crossdesk-linux-amd64-{version}.deb")
     print(f"<!-- crossdesk-windows-update: {json.dumps(envelope, separators=(',', ':'))} -->")
 
 

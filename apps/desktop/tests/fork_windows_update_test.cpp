@@ -25,23 +25,26 @@ int main(int argc, char** argv) {
   using namespace crossdesk::updater;
   if (argc < 6 || argc > 7) {
     std::cerr << "Usage: fork_windows_update_test <version> <public-key-hex> "
-                 "<signed-notes> <installer> <scratch-directory> [--download]\n";
+                 "<signed-notes> <installer> <scratch-directory> [--download|--check]\n";
     return 2;
   }
   try {
     const std::string version = argv[1];
     const std::string key = argv[2];
+    const bool deb = fs::path(argv[4]).extension() == ".deb";
+    const std::string platform = deb ? "linux-amd64" : "windows-x64";
+    if (PublicKey() != key) throw std::runtime_error("Binary has the wrong public key");
     const auto release = ParseForkRelease(nlohmann::json{
-        {"tag_name", "v" + version}, {"body", ReadText(argv[3])}}.dump());
+        {"tag_name", "v" + version}, {"body", ReadText(argv[3])}}.dump(), platform);
     if (!release || release->update_envelope.empty())
       throw std::runtime_error("GitHub release did not provide the update envelope");
     const auto& envelope = release->update_envelope;
-    const auto artifact = VerifyEnvelope(envelope, key, "windows-x64", "0.0.0");
+    const auto artifact = VerifyEnvelope(envelope, key, platform, "0.0.0");
     if (artifact.version != version)
       throw std::runtime_error("Verified unexpected version");
     VerifyPackage(argv[4], artifact);
     ExpectRejected("accepted a same-version update", [&] {
-      VerifyEnvelope(envelope, key, "windows-x64", version);
+      VerifyEnvelope(envelope, key, platform, version);
     });
     ExpectRejected("accepted an update in the portable edition", [&] {
       VerifyEnvelope(envelope, key, "windows-x64-portable", "0.0.0");
@@ -50,10 +53,10 @@ int main(int argc, char** argv) {
     auto& signature = modified.at("signature").get_ref<std::string&>();
     signature[0] = signature[0] == '0' ? '1' : '0';
     ExpectRejected("accepted a tampered signature", [&] {
-      VerifyEnvelope(modified.dump(), key, "windows-x64", "0.0.0");
+      VerifyEnvelope(modified.dump(), key, platform, "0.0.0");
     });
     const auto scratch = fs::path(argv[5]);
-    const auto staged = scratch / "staged.exe";
+    const auto staged = scratch / (deb ? "staged.deb" : "staged.exe");
     CopyPackage(argv[4], staged, artifact);
     {
       std::fstream file(staged, std::ios::binary | std::ios::in | std::ios::out);
@@ -65,10 +68,20 @@ int main(int argc, char** argv) {
     ExpectRejected("accepted a modified installer with the original size", [&] {
       VerifyPackage(staged, artifact);
     });
-    if (argc == 7 && std::string_view(argv[6]) == "--download") {
+    if (argc == 7 && std::string_view(argv[6]) == "--check") {
+      const auto current = crossdesk::CheckUpdate();
+      const auto* info = std::get_if<crossdesk::VersionInfo>(&current);
+      if (!info || info->version != version ||
+          (!deb && VerifyEnvelope(info->update_envelope, key, platform, "0.0.0").url != artifact.url))
+        throw std::runtime_error("Live GitHub release did not match the signed package");
+      std::cout << "Verified the live application update check\n";
+    } else if (argc == 7 && std::string_view(argv[6]) == "--download") {
       std::atomic<int> progress{0};
       const std::atomic<bool> cancel{false};
-      DownloadPackage(artifact, scratch / "download.exe", progress, cancel);
+      DownloadPackage(artifact, scratch / (deb ? "download.deb" : "download.exe"),
+                      progress, cancel, {}, {{}, [](const std::string& message) {
+                        std::cout << message << '\n';
+                      }});
       if (progress != 100) throw std::runtime_error("download did not finish");
       std::cout << "Verified live GitHub installer download\n";
     }

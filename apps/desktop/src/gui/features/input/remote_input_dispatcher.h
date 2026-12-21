@@ -51,11 +51,13 @@ class RemoteInputDispatcher {
   Result Push(const std::string& id, const RemoteAction& action,
               Completion completion = {});
   void Disconnect(const std::string& id);
+  // Called by the worker between characters of an in-flight text commit.
+  bool CanContinueInput(const std::string& id);
 
-  // Scheduled recovery is not idle work. Check HasPendingReleases() as well,
-  // or Stop() before destroying the devices used by callbacks.
+  // WaitIdle drains immediate work. HasPendingWork also includes releases
+  // scheduled for retry, so the device thread can poll before teardown.
   void WaitIdle();
-  bool HasPendingReleases();
+  bool HasPendingWork();
   // Cancels pending input/timers and makes a final bounded cleanup attempt.
   void Stop();
 
@@ -112,6 +114,7 @@ class RemoteInputDispatcher {
   std::deque<Item> pending_;
   std::unordered_set<std::string> connected_, blocked_;
   std::unordered_map<std::string, size_t> pending_counts_;
+  std::unordered_map<std::string, uint64_t> last_pointer_sequence_;
   std::unordered_map<std::string, Retry> retries_;
   std::unordered_map<std::string, LogState> logs_;
   bool last_was_retry_ = false;

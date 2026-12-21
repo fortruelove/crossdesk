@@ -26,6 +26,8 @@ namespace crossdesk {
 // remains responsible for WGC/WinRT and cursor exclusion, as in normal capture.
 class SecureDesktopWgcCapture {
  public:
+  explicit SecureDesktopWgcCapture(const std::atomic<int>* live_frame_rate = nullptr)
+      : live_frame_rate_(live_frame_rate) {}
   ~SecureDesktopWgcCapture() {
     if (stop_) SetEvent(stop_);
     if (worker_.joinable()) worker_.join();
@@ -78,7 +80,7 @@ class SecureDesktopWgcCapture {
 
  private:
   int InitializeWorker(int left, int top, int width, int height, int fps, bool cursor) {
-    capture_ = WgcPluginCapturer::Create();
+    capture_ = WgcPluginCapturer::Create(live_frame_rate_);
     if (!capture_) return -1;
     width_ = width;
     height_ = height;
@@ -89,7 +91,9 @@ class SecureDesktopWgcCapture {
         invalidated_ = true;
         return;
       }
-      if (!data || size <= 0 || !stream || stream_ != stream) return;
+      // Capture() already retains the last image between genuine WGC updates.
+      if (current_capture_frame.repeated || !data || size <= 0 ||
+          !stream || stream_ != stream) return;
       std::lock_guard lock(mutex_);
       if (x_ < 0 || y_ < 0 || width <= 0 || height <= 0 ||
           x_ + width_ > width || y_ + height_ > height ||
@@ -106,7 +110,7 @@ class SecureDesktopWgcCapture {
       for (int row = 0; row < height_ / 2; ++row)
         std::memcpy(pending_.data() + luma + static_cast<size_t>(row) * width_,
             uv + static_cast<size_t>(y_ / 2 + row) * width + x_, width_);
-      pending_cursor_ = current_frame_has_cursor;
+      pending_cursor_ = current_capture_frame.cursor_embedded;
       invalidated_ = false;
       ++sequence_;
     });
@@ -150,6 +154,7 @@ class SecureDesktopWgcCapture {
   bool CursorEmbedded() const { return cursor_; }
 
  private:
+  const std::atomic<int>* const live_frame_rate_;
   std::unique_ptr<ScreenCapturer> capture_;
   HDESK desktop_ = nullptr;
   HANDLE stop_ = nullptr;

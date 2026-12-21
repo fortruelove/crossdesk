@@ -12,7 +12,7 @@ void InitializePluginLogger() {
   static std::once_flag once;
   std::call_once(once, []() {
     crossdesk::PathManager path_manager("CrossDesk");
-    crossdesk::InitLogger(path_manager.GetLogPath().string(), "crossdesk-wgc");
+    crossdesk::InitLogger(path_manager.GetLogPath(), "crossdesk-wgc");
   });
 }
 
@@ -21,8 +21,13 @@ void InitializePluginLogger() {
 extern "C" {
 
 crossdesk::ScreenCapturer* CrossDeskCreateWgcCapturer() {
+  return CrossDeskCreateWgcCapturerWithFrameRate(nullptr, nullptr);
+}
+
+crossdesk::ScreenCapturer* CrossDeskCreateWgcCapturerWithFrameRate(
+    CrossDeskWgcReadFrameRate read_rate, const void* context) {
   InitializePluginLogger();
-  return new crossdesk::ScreenCapturerWgc();
+  return new crossdesk::ScreenCapturerWgc(read_rate, context);
 }
 
 void CrossDeskDestroyWgcCapturer(crossdesk::ScreenCapturer* capturer) {
@@ -33,7 +38,15 @@ int CrossDeskSetWgcCursorCapture(crossdesk::ScreenCapturer* capturer, bool enabl
   return static_cast<crossdesk::ScreenCapturerWgc*>(capturer)->SetCursorCapture(enabled);
 }
 
+void CrossDeskSetWgcPointerRefresh(crossdesk::ScreenCapturer* capturer, bool enabled) {
+  static_cast<crossdesk::ScreenCapturerWgc*>(capturer)->SetPointerRefresh(enabled);
+}
+
+bool CrossDeskWgcFrameIsRepeat() {
+  return crossdesk::current_capture_frame.repeated;
+}
+
 bool CrossDeskWgcFrameCapturesCursor() {
-  return crossdesk::current_frame_has_cursor;
+  return crossdesk::current_capture_frame.cursor_embedded;
 }
 }

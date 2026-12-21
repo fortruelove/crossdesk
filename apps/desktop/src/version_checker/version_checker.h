@@ -9,13 +9,21 @@
 
 #include <nlohmann/json_fwd.hpp>
 #include <app_version.h>
+#include <string_view>
+#include <variant>
+#include "network/https_proxy.h"
 
 namespace crossdesk {
 
+inline constexpr char kUpdateServerHost[] = "api.github.com";
+enum class UpdateCheckError { Failed, CertificateVerification };
+using UpdateCheckResult = std::variant<UpdateCheckError, VersionInfo>;
+
 std::optional<VersionInfo> ParseVersionInfo(const nlohmann::json& json);
 std::optional<VersionInfo> ParseForkRelease(std::string_view response);
-inline constexpr auto kForkReleasesUrl = "https://github.com/fortruelove/crossdesk/releases";
-std::optional<VersionInfo> CheckUpdate();
+std::optional<VersionInfo> ParseForkRelease(std::string_view response, const std::string& platform);
+UpdateCheckResult CheckUpdate();
+UpdateCheckResult CheckUpdateViaProxy(const HttpProxyRoute& proxy);
 
 }  // namespace crossdesk
 

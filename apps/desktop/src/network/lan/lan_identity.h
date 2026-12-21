@@ -9,15 +9,19 @@
 
 #include <openssl/x509.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace crossdesk::lan {
 struct Interface {
   std::string address;
+  unsigned ipv6_index = 0;
+  unsigned prefix_length = 0;
 };
 struct Target {
   std::string address;
@@ -25,6 +29,16 @@ struct Target {
   std::string device_id;
   unsigned port = 52888;
 };
+struct DialEndpoint {
+  enum Kind { IpLiteral, DnsName } kind;
+  std::string host;
+  unsigned port;
+};
+inline constexpr size_t kMaxDialEndpointSize = 260;
+DialEndpoint ParseDialEndpoint(const std::string& text, unsigned default_port);
+bool IsDnsName(std::string_view host);
+bool ValidFingerprint(const std::string& value);
+std::string CertificateFingerprint(X509* certificate);
 unsigned ParsePort(const std::string& value);
 std::pair<std::string, unsigned> ParseEndpoint(const std::string& value,
                                                unsigned default_port);
@@ -35,8 +49,13 @@ inline constexpr char kAllInterfaces[] = "::";
 // Non-loopback unicast IPv4/IPv6 addresses, optionally restricted to physical
 // NICs.
 std::vector<Interface> LocalIpInterfaces(bool physical_only = false);
+std::vector<Interface> LocalMulticastInterfaces();
 std::string RandomHex(size_t bytes);
 bool ValidPassword(const std::string& password);
+// The desktop can share its authenticated UTC bounds. LAN never initiates
+// network time requests. With no provider, use the local system clock.
+using CertificateClock = bool (*)(int64_t* earliest, int64_t* latest);
+void SetCertificateClock(CertificateClock clock);
 bool VerifyLanCertificate(X509* cert);
 
 // Files are separate from cloud settings and thumbnail credentials. A corrupt
@@ -44,7 +63,9 @@ bool VerifyLanCertificate(X509* cert);
 class Identity {
  public:
   explicit Identity(std::filesystem::path directory);
+  static bool ReadListenAll(const std::filesystem::path& directory);
   void Load();
+  const std::filesystem::path& directory() const { return directory_; }
   static std::pair<std::string, nlohmann::json> GeneratePassword();
   void SetPassword(const std::string& password, const nlohmann::json& verifier);
   std::string ReadPassword() const;

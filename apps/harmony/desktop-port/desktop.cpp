@@ -63,6 +63,8 @@ class DesktopWindow final : public slint::platform::WindowAdapter {
   slint::PhysicalSize extent;
   slint::PhysicalPosition origin{{0, 0}};
   bool dirty = true, visible = false, active = false, explicitly_sized = false;
+  // The stage can report its initial focus before it acknowledges tray startup.
+  bool can_restore_on_activation = false;
   bool positioned = false;
   float density = 1;
   int decor = 0;
@@ -85,6 +87,7 @@ class DesktopWindow final : public slint::platform::WindowAdapter {
     if (!scaled) SetDensity(Environment().value("density", 1.f));
     if (!value) ReleaseInput();
     visible = value;
+    if (value) can_restore_on_activation = true;
     Json command{{"op", "visible"}, {"id", id}, {"visible", value}, {"width", extent.width}, {"height", extent.height}};
     if (positioned) { command["x"] = origin.x; command["y"] = origin.y; }
     Emit(std::move(command));
@@ -131,7 +134,15 @@ void DesktopWindow::SetDensity(float value) {
   dirty = true;
 }
 slint::PointerEventButton PointerButton(int button) {
-  return button == 1 ? slint::PointerEventButton::Right : button == 2 ? slint::PointerEventButton::Middle : slint::PointerEventButton::Left;
+  using Button = slint::PointerEventButton;
+  switch (button) {
+    case 0: return Button::Left;
+    case 1: return Button::Right;
+    case 2: return Button::Middle;
+    case 3: return Button::Back;
+    case 4: return Button::Forward;
+    default: return Button::Other;
+  }
 }
 void DesktopWindow::ReleaseInput() {
   pointer.Cancel([this](int button, float x, float y) {
@@ -170,11 +181,15 @@ void Key(DesktopWindow& adapter, const Json& command) {
   else adapter.window().dispatch_key_release_event(slint::SharedString(key));
 }
 void Dispatch(const Json& command) {
-  if (command.value("op", "") == "tray") { HarmonyTray::Dispatch(command.value("text", "")); return; }
+  const auto op = command.value("op", "");
+  if (op == "tray") { HarmonyTray::Dispatch(command.value("text", "")); return; }
+  if (op == "colorMode") {
+    slint::cbindgen_private::crossdesk_slint_set_system_dark(command.at("dark").get<bool>());
+    return;
+  }
   const auto found = windows.find(command.value("id", 0));
   if (found == windows.end()) return;
   auto& adapter = *found->second;
-  const auto op = command.value("op", "");
   // ArkUI can finish a callback after Slint has focused another editor in the
   // same window. Window identity alone is not an input-session identity.
   if (command.contains("imeSession") && command.value("imeSession", uint64_t{0}) != adapter.ime_session) return;
@@ -191,12 +206,13 @@ void Dispatch(const Json& command) {
   else if (op == "active") {
     adapter.active = command.value("active", false);
     if (!adapter.active) adapter.ReleaseInput();
-    if (command.value("active", false) && adapter.scaled && !adapter.visible) {
+    if (command.value("active", false) && adapter.can_restore_on_activation && !adapter.visible) {
       adapter.window().set_minimized(false);
       adapter.window().show();
     }
     adapter.window().dispatch_window_active_changed_event(command.value("active", false));
   } else if (op == "state") {
+    if (command.value("minimized", false)) adapter.can_restore_on_activation = true;
     adapter.state_revision = command.value("stateRevision", uint64_t{0});
     auto actual = Json::object();
     for (const auto* name : {"fullscreen", "maximized", "minimized"})
@@ -215,7 +231,9 @@ void Dispatch(const Json& command) {
     adapter.SetDensity(command.value("density", 1.f));
     adapter.dirty = true;
   } else if (op == "pointerExit") {
-    adapter.window().dispatch_pointer_exit_event();
+    // Slint treats an exit during a grab as cancellation. Let the matching
+    // button-up finish the drag, even if it arrives outside the surface.
+    if (!adapter.pointer.Buttons()) adapter.window().dispatch_pointer_exit_event();
   } else if (op == "pointer") {
     const int kind = command.value("kind", 2), button = command.value("button", 0);
     const slint::LogicalPosition point{{command.value("x", 0.f), command.value("y", 0.f)}};
@@ -316,11 +334,12 @@ napi_value Start(napi_env env, napi_callback_info info) {
       setenv("SSL_CERT_DIR", certificates.c_str(), 1);
       slint::cbindgen_private::crossdesk_slint_set_os_callback(OsRequest);
       slint::platform::set_platform(std::make_unique<DesktopPlatform>());
+      slint::cbindgen_private::crossdesk_slint_set_system_dark(Environment().value("dark", false));
       // GuiRuntime constructs worker controllers before Run(). They may log
       // immediately, so select an app-writable directory before construction.
       crossdesk::InitLogger(crossdesk::platform::GetLogPath("CrossDesk").string());
       crossdesk::GuiApplication app;
-      app.Run();
+      app.Run(Environment().value("loginLaunch", false));
       Emit({{"op", "exit"}});
     } catch (const std::exception& error) {
       OH_LOG_Print(LOG_APP, LOG_ERROR, 0, "SlintDesktop", "Application failed: %{public}s", error.what());

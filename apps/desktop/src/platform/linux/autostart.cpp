@@ -1,9 +1,11 @@
 #include "platform/autostart_backend.h"
-#include "platform/linux/autostart.h"
 
 #include <limits.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -15,6 +17,26 @@ namespace {
 
 constexpr const char* kInstalledExecutable = "/usr/lib/crossdesk/crossdesk-bin";
 constexpr const char* kInstalledLauncher = "/usr/bin/crossdesk";
+constexpr const char* kLoginSetup = "/usr/lib/crossdesk/crossdesk-x11-autostart";
+constexpr const char* kLoginOwner =
+    "/etc/systemd/system/crossdesk-x11-profile@.service.d/owner.conf";
+
+std::string LoginCommand(const std::string& executable) {
+  std::string command = "Exec=\"";
+  for (char c : executable) {
+    // Desktop files unescape string values before parsing quoted Exec arguments.
+    switch (c) {
+      case '\\': command += "\\\\\\\\"; break;
+      case '"': case '$': case '`': command += "\\\\"; command += c; break;
+      case '%': command += "%%"; break;
+      case '\n': command += "\\n"; break;
+      case '\r': command += "\\r"; break;
+      case '\t': command += "\\t"; break;
+      default: command += c;
+    }
+  }
+  return command + "\" --autostart";
+}
 
 std::filesystem::path AutostartPath(const std::string& app_name) {
   const char* config = std::getenv("XDG_CONFIG_HOME");
@@ -71,8 +93,7 @@ bool EnableAutostart(const std::string& app_name,
 
   return WriteDesktopEntry(path,
       "[Desktop Entry]\n"
-      "Type=Application\n"
-      "Exec=" + executable_path + "\n"
+      "Type=Application\n" + LoginCommand(executable_path) + "\n"
       "Hidden=false\n"
       "NoDisplay=false\n"
       "X-GNOME-Autostart-enabled=true\n"
@@ -82,14 +103,14 @@ bool EnableAutostart(const std::string& app_name,
 }
 
 bool MigrateLegacyAutostart(const std::string& app_name) {
-  // Development/standalone copies must not take over an installed entry.
-  if (GetAutostartExecutablePath() != kInstalledLauncher) return true;
+  const auto launcher = GetAutostartExecutablePath();
+  if (launcher.empty()) return false;
   const std::filesystem::path path = AutostartPath(app_name);
   if (path.empty()) return false;
   std::error_code error;
   const bool exists = std::filesystem::exists(path, error);
   if (error) return false;
-  if (!exists) return true;  // Do not recreate entries removed by the user.
+  if (!exists) return true;
   if (!std::filesystem::is_regular_file(path, error) || error) return false;
 
   std::ifstream file(path);
@@ -107,15 +128,20 @@ bool MigrateLegacyAutostart(const std::string& app_name) {
     const std::string line = contents.substr(start, line_end - start);
     if (!line.empty() && line.front() == '[')
       desktop_entry = line == "[Desktop Entry]";
-    if (desktop_entry && line == std::string("Exec=") + kInstalledExecutable) {
-      // Preserve Hidden, desktop restrictions and all other user settings.
-      contents.replace(start, line_end - start,
-                       std::string("Exec=") + kInstalledLauncher);
-      return WriteDesktopEntry(path, contents);
+    if (desktop_entry && line.rfind("Exec=", 0) == 0) {
+      const std::string command = "Exec=" + launcher;
+      const std::string marked = LoginCommand(launcher);
+      if (line == marked) return true;
+      if (line == command ||
+          (launcher == kInstalledLauncher && line == std::string("Exec=") + kInstalledExecutable)) {
+        // Preserve Hidden, desktop restrictions and all other user settings.
+        contents.replace(start, line_end - start, marked);
+        return WriteDesktopEntry(path, contents);
+      }
     }
     start = end == contents.size() ? end : end + 1;
   }
-  return true;
+  return true;  // Leave custom commands and other installations alone.
 }
 
 bool DisableAutostart(const std::string& app_name) {
@@ -128,6 +154,69 @@ bool DisableAutostart(const std::string& app_name) {
 bool IsAutostartEnabled(const std::string& app_name) {
   const std::filesystem::path path = AutostartPath(app_name);
   return !path.empty() && std::filesystem::is_regular_file(path);
+}
+
+bool InstalledLoginAutostart() {
+  if (GetAutostartExecutablePath() != kInstalledLauncher) return false;
+  std::ifstream file(AutostartPath("CrossDesk"));
+  bool section = false, found = false;
+  for (std::string line; std::getline(file, line);) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (!line.empty() && line.front() == '[') section = line == "[Desktop Entry]";
+    if (!section) continue;
+    if (line == "Hidden=true" || line == "X-GNOME-Autostart-enabled=false") return false;
+    if (line.rfind("Exec=", 0) == 0) {
+      if (found || line != LoginCommand(kInstalledLauncher)) return false;
+      found = true;
+    }
+  }
+  return found && !file.bad();
+}
+
+bool SupportsX11LoginAutostart() {
+  if (GetAutostartExecutablePath() != kInstalledLauncher || access(kLoginSetup, X_OK) ||
+      access("/run/systemd/system", F_OK) || !getuid()) return false;
+  if (access(kLoginOwner, F_OK) == 0) {
+    // A second account can still manage its own desktop autostart.
+    std::ifstream owner(kLoginOwner);
+    std::string section, line;
+    return std::getline(owner, section) && std::getline(owner, line) &&
+           line == "User=" + std::to_string(getuid());
+  }
+  // A system unit can resolve the installed account's standard XDG paths,
+  // but cannot inherit custom paths from an interactive shell.
+  const char* home = std::getenv("HOME");
+  if (!home || !*home) return false;
+  const char* config = std::getenv("XDG_CONFIG_HOME");
+  const char* cache = std::getenv("XDG_CACHE_HOME");
+  if ((config && *config && config != std::filesystem::path(home) / ".config") ||
+      (cache && *cache && cache != std::filesystem::path(home) / ".cache")) return false;
+  std::error_code error;
+  auto dm = std::filesystem::read_symlink("/etc/systemd/system/display-manager.service", error);
+  if (error) {
+    std::string name;
+    std::ifstream input("/etc/X11/default-display-manager");
+    if (!std::getline(input, name)) return false;
+    dm = name;
+  }
+  const auto name = dm.stem();
+  return name == "lightdm" || name == "gdm" || name == "gdm3" || name == "sddm";
+}
+
+bool SetX11LoginAutostart(bool enabled) {
+  if (!SupportsX11LoginAutostart()) return true;
+  if (!enabled && access(kLoginOwner, F_OK) != 0) return true;
+  // Authorize only the fixed, installed system helper. Credentials never
+  // appear in the command line or in the administrator's environment.
+  const char* args[] = {"/usr/bin/pkexec", kLoginSetup, enabled ? "enable" : "disable", nullptr};
+  pid_t pid;
+  if (posix_spawn(&pid, args[0], nullptr, nullptr, const_cast<char**>(args), environ) != 0)
+    return false;
+  int status;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return false;
+  }
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 }  // namespace crossdesk::platform

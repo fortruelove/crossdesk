@@ -11,21 +11,29 @@
 
 namespace crossdesk {
 
+class ConfigCenter;
 class GuiApplication;
+class UnattendedPower;
+class X11Greeter;
 
 // Stable application-facing facade. The Slint application and feature
 // controllers remain private implementation details.
 class Render {
 public:
   Render();
+  explicit Render(std::unique_ptr<ConfigCenter> config);
   ~Render();
 
   Render(const Render &) = delete;
   Render &operator=(const Render &) = delete;
 
-  int Run();
+  int Run(bool login_launch = false);
+#if defined(__linux__) && !defined(__OHOS__)
+  int RunX11Login(const X11Greeter& greeter);
+  int ServeX11LoginProfile();
+#endif
 #ifdef _WIN32
-  int RunUnattended(void* stop_event);
+  int RunUnattended(void* stop_event, UnattendedPower& power);
 #endif
 
 private:

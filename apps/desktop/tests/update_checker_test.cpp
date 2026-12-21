@@ -1,4 +1,6 @@
 #include "update_checker.h"
+#include "updater/update_core.h"
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <iostream>
@@ -36,7 +38,7 @@ bool TestAsyncAndSchedule() {
   std::promise<void> started;
   auto started_future = started.get_future();
   std::atomic<int> calls{0};
-  UpdateChecker checker("1.0.0", [&]() -> std::optional<VersionInfo> {
+  UpdateChecker checker("1.0.0", [&]() -> crossdesk::UpdateCheckResult {
     if (++calls == 1) {
       started.set_value();
       gate.wait();
@@ -82,10 +84,10 @@ bool TestAsyncAndSchedule() {
 bool TestRetryAndCachedResult() {
   int calls = 0;
   UpdateChecker checker(
-      "1.3.5-1-20260529", [&]() -> std::optional<VersionInfo> {
+      "1.3.5-1-20260529", [&]() -> crossdesk::UpdateCheckResult {
         ++calls;
         if (calls <= 4 || calls == 7) {
-          return std::nullopt;
+          return crossdesk::UpdateCheckError::Failed;
         }
         if (calls == 5) {
           return VersionInfo{"1.3.5", "Patch release", "Fixes", "2026-05-29",
@@ -140,7 +142,7 @@ bool TestRetryAndCachedResult() {
 
 bool TestStopDuringFetch() {
   std::atomic<bool> finished{false};
-  UpdateChecker checker("1.0.0", [&]() -> std::optional<VersionInfo> {
+  UpdateChecker checker("1.0.0", [&]() -> crossdesk::UpdateCheckResult {
     std::this_thread::sleep_for(10ms);
     finished = true;
     return VersionInfo{"2.0.0"};
@@ -152,10 +154,57 @@ bool TestStopDuringFetch() {
                     !checker.RequestCheck());
 }
 
+bool TestForkPackages() {
+  using namespace crossdesk::updater;
+  using json = nlohmann::json;
+  const auto tag = std::string(crossdesk::kForkReleasesUrl) + "/tag/v1.7.13.4";
+  const auto base = std::string(crossdesk::kForkReleasesUrl) + "/download/v1.7.13.4/";
+  const std::string deb = "crossdesk-linux-amd64-1.7.13.4.deb";
+  const std::string zip = "crossdesk-win-x64-portable-1.7.13.4.zip";
+  const std::string exe = "crossdesk-win-x64-1.7.13.4.exe";
+  json manifest{{"tag_name", "v1.7.13.4"}, {"assets", json::array()}};
+  for (const auto& filename : {deb, zip, exe}) {
+    manifest["assets"].push_back({{"name", filename}, {"browser_download_url", base + filename}});
+  }
+  const json windows{{"payload", R"({"version":"1.7.13.4"})"}, {"signature", "windows"}};
+  json wrapper = windows;
+  wrapper["linux-amd64"] = {{"payload", windows.at("payload")}, {"signature", "linux"}};
+  manifest["body"] = "Notes\n\n<!-- crossdesk-windows-update: " + wrapper.dump() + " -->";
+  const auto win = crossdesk::ParseForkRelease(manifest.dump(), "windows-x64");
+  const auto linux_install = crossdesk::ParseForkRelease(manifest.dump(), "linux-amd64");
+  const auto portable = crossdesk::ParseForkRelease(manifest.dump(), "windows-x64-portable");
+  bool ok = Expect("one GitHub release selects the matching package, including older clients",
+      win && linux_install && portable && win->download_url == base + exe &&
+      crossdesk::IsNewerVersion("1.7.7.2", win->version) &&
+      !crossdesk::IsNewerVersion("1.7.13.4", win->version) &&
+      linux_install->download_url == base + deb && portable->download_url == base + zip &&
+      json::parse(win->update_envelope).at("signature") == "windows" &&
+      json::parse(linux_install->update_envelope).at("signature") == "linux" &&
+      portable->update_envelope.empty() && portable->release_notes == "Notes");
+  manifest["assets"][0]["browser_download_url"] = "https://example.org/" + deb;
+  ok &= Expect("unrelated URLs and missing assets only offer the fork release page",
+               DownloadUrl(manifest, "linux-amd64", "1.7.13.4") == tag &&
+               DownloadUrl(manifest, "linux-arm64", "1.7.13.4") == tag);
+  Artifact package{"windows-x64", "1.7.13.4", exe, base + exe};
+  ok &= Expect("GitHub accepts only the exact release and filenames", IsForkPackage(package));
+  package.url = "https://downloads.crossdesk.cn/" + exe;
+  ok &= Expect("the original CDN is not an installer source", !IsForkPackage(package));
+  package.url = base + exe + "?mirror=1";
+  ok &= Expect("the package URL must match the signed version", !IsForkPackage(package));
+  ok &= Expect("redirects stay within GitHub release storage",
+      IsGithubAssetLocation("https://release-assets.githubusercontent.com/asset?data=1") &&
+      IsGithubAssetLocation("https://objects.githubusercontent.com/asset") &&
+      !IsGithubAssetLocation("http://objects.githubusercontent.com/asset") &&
+      !IsGithubAssetLocation("https://objects.githubusercontent.com.example.org/asset") &&
+      !IsGithubAssetLocation("https://objects.githubusercontent.com@example.org/asset"));
+  return ok;
+}
+
 }  // namespace
 
 int main() {
   bool ok = TestAsyncAndSchedule();
+  ok &= TestForkPackages();
   ok &= TestRetryAndCachedResult();
   ok &= TestStopDuringFetch();
   const auto release = crossdesk::ParseForkRelease(
@@ -170,12 +219,12 @@ int main() {
       !crossdesk::ParseForkRelease(R"({"tag_name":"v1.7.7-rc.1"})") &&
       !crossdesk::ParseForkRelease(R"({"tag_name":"v1.7.7","prerelease":true})"));
   const auto signed_release = crossdesk::ParseForkRelease(
-      R"({"tag_name":"v1.7.7.2","body":"Fixes\r\n\r\n<!-- crossdesk-windows-update: {\"payload\":\"{\\\"version\\\":\\\"1.7.7.2\\\"}\",\"signature\":\"test\"} -->\r\n"})");
+      R"({"tag_name":"v1.7.7.2","body":"Fixes\r\n\r\n<!-- crossdesk-windows-update: {\"payload\":\"{\\\"version\\\":\\\"1.7.7.2\\\"}\",\"signature\":\"test\"} -->\r\n"})", "windows-x64");
   ok &= Expect("supply the signed installer envelope without displaying it as release notes",
       signed_release && signed_release->release_notes == "Fixes" &&
       !signed_release->update_envelope.empty());
   const auto mismatched_release = crossdesk::ParseForkRelease(
-      R"({"tag_name":"v1.7.7.3","body":"Fixes\n\n<!-- crossdesk-windows-update: {\"payload\":\"{\\\"version\\\":\\\"1.7.7.2\\\"}\",\"signature\":\"test\"} -->"})");
+      R"({"tag_name":"v1.7.7.3","body":"Fixes\n\n<!-- crossdesk-windows-update: {\"payload\":\"{\\\"version\\\":\\\"1.7.7.2\\\"}\",\"signature\":\"test\"} -->"})", "windows-x64");
   ok &= Expect("keep manual download when the envelope version does not match the tag",
       mismatched_release && mismatched_release->release_notes == "Fixes" &&
       mismatched_release->update_envelope.empty());

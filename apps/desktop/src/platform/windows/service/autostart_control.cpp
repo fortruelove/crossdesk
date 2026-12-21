@@ -2,8 +2,10 @@
 
 #include <windows.h>
 
+#include <cstring>
 #include <filesystem>
 
+#include "SimpleIni.h"
 #include "config_center.h"
 #include "path_manager.h"
 #include "platform/autostart_backend.h"
@@ -22,21 +24,21 @@ bool SupportsServiceAutostart() {
   return platform::kAutostartRequiresElevation;
 }
 
-bool CleanupLegacyServiceAutostart() {
-  if (!SupportsServiceAutostart()) return true;
-  // Enabling sets the flag and disabling removes every task, so a task without
-  // the flag predates service startup. Remove it rather than silently turning
-  // it into pre-login access. With the flag set, only fold a Run entry back
-  // into the elevated handoff task.
-  return IsUnattendedEnabled() ? platform::MigrateLegacyAutostart("CrossDesk")
-                               : platform::RemoveInstalledAutostart("CrossDesk");
-}
+namespace {
 
-bool SetServiceAutostart(bool enabled, std::string& error) {
+enum class StartupChange { enable, disable, migrate_at_install, migrate_in_gui };
+
+bool ApplyServiceAutostart(StartupChange change, std::string& error,
+                           const std::function<bool(std::string&)>& attach_gui = {}) {
   error.clear();
-  if (enabled && !SupportsServiceAutostart()) {
-    error = "Unattended startup requires the installed Release build";
-    return false;
+  const bool migrate = change == StartupChange::migrate_at_install ||
+                       change == StartupChange::migrate_in_gui;
+  if (!SupportsServiceAutostart()) {
+    if (migrate) return true;
+    if (change == StartupChange::enable) {
+      error = "Unattended startup requires the installed Release build";
+      return false;
+    }
   }
   if (!IsAdministratorProcess()) {
     error = "Administrator privileges are required to configure boot startup";
@@ -50,13 +52,60 @@ bool SetServiceAutostart(bool enabled, std::string& error) {
     if (error.empty()) error = "Another service configuration is in progress";
     return false;
   }
-  if (!enabled) {
+  if (change == StartupChange::disable) {
     // Disarm the host without stopping the lock-screen service used by GUI
     // sessions. A missing service/binary must not prevent disabling startup.
-    if (SetUnattendedEnabled(false) && SetCrossDeskServiceAutoStart(false) &&
-        platform::RemoveInstalledAutostart("CrossDesk")) return true;
-    error = "Could not disable unattended startup";
+    if (!SetUnattendedEnabled(false))
+      error = "Could not save the unattended startup preference";
+    else if (!SetCrossDeskServiceAutoStart(false))
+      error = "Could not change the Windows service to manual startup";
+    else if (!platform::RemoveInstalledAutostart("CrossDesk"))
+      error = "Could not remove the user-session login task";
+    else
+      return true;
     return false;
+  }
+
+  std::optional<bool> previous;
+  if (!QueryUnattendedPreference(previous)) {
+    error = "Could not read the unattended startup preference";
+    return false;
+  }
+  PathManager paths("CrossDesk");
+  const auto config = paths.GetCachePath() / "config.ini";
+  if (migrate) {
+    // A machine-level decision (including a later CLI disable) supersedes the
+    // older per-user switch. Only an explicit legacy opt-in promotes a host.
+    if (previous == false) {
+      if (platform::RemoveInstalledAutostart("CrossDesk")) return true;
+      error = "Could not clean up disabled login startup";
+      return false;
+    }
+    if (previous == true) {
+      // Only the installed copy owning the boot service may rebind this
+      // user's existing logon task after an installer or GUI service repair.
+      if (!platform::MigrateInstalledAutostart("CrossDesk", IsServiceAutostartEnabled())) {
+        error = "Could not update the existing login entry";
+        return false;
+      }
+      if (ServiceAutostartMatches(true)) return true;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(config, ec)) {
+      if (!ec) return true;
+      error = ec.message();
+      return false;
+    }
+    CSimpleIniA legacy;
+    legacy.SetUnicode(true);
+    if (legacy.LoadFile(config.c_str()) < 0) {
+      error = "Could not read the previous CrossDesk settings";
+      return false;
+    }
+    // SimpleIni's generic boolean reader also accepts truncated or malformed
+    // words by their first letter. Enable pre-login access only for a saved true.
+    const char* saved = legacy.GetValue("Settings", "enable_autostart", "");
+    if (_stricmp(saved, "true") != 0 && std::strcmp(saved, "1") != 0) return true;
   }
 
   const auto executable = platform::GetAutostartExecutablePath();
@@ -67,8 +116,14 @@ bool SetServiceAutostart(bool enabled, std::string& error) {
     error = "The Windows service or session helper is missing. Repair the installation";
     return false;
   }
+  // An old credential cache may need conversion by the GUI. Preserve the
+  // user's login opt-in so that login itself can finish the unattended setup.
+  if (migrate && !platform::EnableAutostart("CrossDesk", executable)) {
+    error = "Could not configure the user-session login task";
+    return false;
+  }
   platform::SingleInstanceGuard bootstrap_client;
-  if (!SharedHostIdentity::GuiPresent() &&
+  if (change != StartupChange::migrate_in_gui && !attach_gui && !SharedHostIdentity::GuiPresent() &&
       bootstrap_client.TryAcquire(platform::InstanceRole::kClient, error) !=
           platform::InstanceResult::kAcquired) {
     error = "Enable boot startup from the running GUI settings, or close the GUI first";
@@ -81,28 +136,77 @@ bool SetServiceAutostart(bool enabled, std::string& error) {
     error = "Could not query Windows service startup configuration";
     return false;
   }
-  const bool current = IsSharedIdentityServiceConfigured() &&
+  std::optional<DWORD> previous_version;
+  if (!QuerySharedIdentityVersion(previous_version)) {
+    error = "Could not read the unattended startup preference";
+    return false;
+  }
+  const bool current = previous_version == 1 &&
                        registration == ServiceRegistrationState::current;
+  const ConfigCenter source(config, ConfigCenter::LoadMode::ReadOnly);
+  // Older dual-mode installations may have no direct-IP credentials yet.
+  if (source.IsIpDirectOnly() || (source.IsIpDirectEnabled() &&
+      std::filesystem::exists(paths.GetConfigPath() / "lan" / "password-key", file_error))) {
+    try {
+      SharedHostIdentity::PrepareLanProfile(paths.GetConfigPath() / "lan");
+    } catch (const std::exception& failure) {
+      error = failure.what();
+      return false;
+    }
+  }
+  std::string initial_snapshot;
+  if (!SharedHostIdentity::PrepareInitialSnapshot(paths.GetCachePath(),
+          paths.GetConfigPath() / "trusted-devices", source.ExportSharedHostConfig(),
+          source.IsIpDirectOnly(), initial_snapshot, error)) return false;
   if (!current && registration != ServiceRegistrationState::not_installed &&
       !StopCrossDeskService(20000)) {
     error = "Could not stop the old service to configure shared identity";
     return false;
   }
-  PathManager paths("CrossDesk");
   ResolveVirtualDisplayMode();  // Persist the console mode while enabling boot startup.
-  ConfigCenter source((paths.GetCachePath() / "config.ini").string());
-  if (!SharedHostIdentity::Prepare(paths.GetCachePath(), paths.GetConfigPath() / "trusted-devices",
-                                   source.ExportSharedHostConfig(), error)) return false;
-  const bool was_enabled = IsUnattendedEnabled();
-  if (SetUnattendedEnabled(true) &&
-      ((current && start_type == SERVICE_AUTO_START) || InstallCrossDeskService(service.wstring())) &&
-      StartCrossDeskService() && platform::EnableAutostart("CrossDesk", executable)) return true;
+  const bool update_service = !current || start_type != SERVICE_AUTO_START;
+  bool preference_attempted = false;
+  const auto finish_setup = [&] {
+    // The GUI owns its existing connection until the service and logon task
+    // are ready. Its temporary claim is released if first publication fails.
+    if (attach_gui && !attach_gui(error)) return false;
+    preference_attempted = true;
+    if (!SetUnattendedEnabled(true)) {
+      error = "Could not save the unattended startup preference";
+      return false;
+    }
+    return SharedHostIdentity::CommitInitialSnapshot(initial_snapshot, error);
+  };
+  if (update_service && !InstallCrossDeskService(service.wstring(), SERVICE_AUTO_START)) {
+    error = "Could not register the Windows service for boot startup";
+  } else if (!StartAndWaitForCrossDeskService()) {
+    error = "The Windows service did not start or respond";
+  } else if (migrate ? finish_setup()
+                     : platform::EnableAutostart("CrossDesk", executable, finish_setup)) {
+    return true;
+  } else if (error.empty()) {
+    error = "Could not configure the user-session login task";
+  }
 
-  const bool restored_flag = SetUnattendedEnabled(was_enabled);
-  const bool restored_start = SetCrossDeskServiceAutoStart(start_type == SERVICE_AUTO_START);
-  if (!restored_flag || !restored_start)
-    LOG_ERROR("Could not restore the previous unattended startup configuration");
-  error = "Could not enable persistent host startup and the user-session GUI";
+  if (preference_attempted && !RestoreUnattendedPreference(previous, previous_version))
+    LOG_ERROR("Could not restore the previous unattended startup preference");
+  if (update_service && !SetCrossDeskServiceStartType(start_type))
+    LOG_ERROR("Could not restore the previous Windows service start type");
+  return false;
+}
+
+}  // namespace
+
+bool SetServiceAutostart(bool enabled, std::string& error,
+                         const std::function<bool(std::string&)>& attach_gui) {
+  return ApplyServiceAutostart(enabled ? StartupChange::enable : StartupChange::disable,
+                               error, attach_gui);
+}
+
+bool MigrateServiceAutostart(bool running_gui, std::string& error) {
+  if (ApplyServiceAutostart(running_gui ? StartupChange::migrate_in_gui
+                                       : StartupChange::migrate_at_install, error)) return true;
+  LOG_WARN("Could not migrate the previous autostart setting: {}", error);
   return false;
 }
 

@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include <remote_action.h>
 #include <cstring>
+#include <cmath>
 
 namespace crossdesk::mobile_controller {
 inline std::string PrivacyMessage(int flag, bool block_local_input) {
@@ -26,6 +27,21 @@ inline std::string SecureAttentionMessage() {
   action.c.flag = send_sas;
   return action.to_json();
 }
+// A position-free pointer packet. (dx, dy) are host display pixels and only
+// travel with MouseFlag::move. Returns empty for values the host would reject.
+inline std::string RelativeMouseMessage(int flag, float dx, float dy, int wheel) {
+  if (flag < 0 || flag > static_cast<int>(MouseFlag::wheel_horizontal) ||
+      !std::isfinite(dx) || !std::isfinite(dy)) return {};
+  RemoteAction action{};
+  action.type = mouse;
+  action.m = {0.f, 0.f, wheel, static_cast<MouseFlag>(flag)};
+  action.m.relative = true;
+  if (action.m.flag == MouseFlag::move) {
+    action.m.dx = dx;
+    action.m.dy = dy;
+  }
+  return action.to_json();
+}
 inline std::string VideoSettingsMessage(int quality, int frame_rate, int preference,
                                         uint32_t request_id) {
   RemoteAction action{};
@@ -34,6 +50,13 @@ inline std::string VideoSettingsMessage(int quality, int frame_rate, int prefere
   return action.to_json();
 }
 
+inline std::string DisconnectLockMessage(uint32_t request_id) {
+  if (!request_id) return {};
+  RemoteAction action{};
+  action.type = disconnect_lock_request;
+  action.lock_request_id = request_id;
+  return action.to_json();
+}
 inline std::string DisplayResolutionMessage(int display_id, const std::string& display_key,
                                             int width, int height, uint32_t request_id) {
   RemoteAction action{};
@@ -47,6 +70,7 @@ inline nlohmann::json NetworkReport(const MiniRtcNetTrafficStats& stats, MiniRtc
     return nlohmann::json{{"inbound", in.bitrate}, {"outbound", out.bitrate}, {"loss", in.loss_rate}};
   };
   return {{"rtt", stats.rtt_ms}, {"mode", mode}, {"srtp", stats.srtp_active},
+    {"relayProtocol", stats.relay_protocol},
     {"localEndpoint", stats.local_endpoint}, {"remoteEndpoint", stats.remote_endpoint},
     {"decoder", std::string(stats.video_decoder, strnlen(stats.video_decoder, sizeof(stats.video_decoder)))},
     {"video", traffic(stats.video_inbound_stats, stats.video_outbound_stats)},

@@ -9,19 +9,27 @@
 
 #include <ctime>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace crossdesk::feedback {
 
-enum class ExportError { none, no_logs, read_failed, write_failed, too_large };
+enum class ExportError { none, no_logs, read_failed, write_failed };
 struct ExportResult {
   ExportError error = ExportError::none;
 };
 
-// Exports byte-for-byte snapshots of the active application and transport
-// logs, plus basic environment information. No account configuration is read.
-ExportResult ExportDiagnostics(const std::filesystem::path& application_logs,
-                               const std::filesystem::path& transport_logs,
+struct DiagnosticLogDirectories {
+  std::filesystem::path application;
+  std::filesystem::path transport;
+  // An engaged but empty path means the managed host is unavailable.
+  std::optional<std::filesystem::path> host;
+  std::filesystem::path host_components;
+  std::filesystem::path user_profile;
+  bool using_last_host_directories = false;
+};
+
+ExportResult ExportDiagnostics(const DiagnosticLogDirectories& directories,
                                const std::filesystem::path& destination,
                                const std::string& version,
                                std::time_t now = std::time(nullptr));

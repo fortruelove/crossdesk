@@ -1,5 +1,6 @@
 #include "platform/windows/gui/slint_backend.h"
 
+#include <slint.h>
 #include <windows.h>
 
 #include <cstdlib>
@@ -27,7 +28,7 @@ std::string ErrorCode(DWORD code) {
   return text.str();
 }
 
-std::string ProbeSlintRenderer(DWORD timeout_ms) {
+std::string ProbeSlintRenderer(DWORD timeout_ms, SlintBackendPreference preference) {
   std::wstring executable(32768, L'\0');
   const DWORD length = GetModuleFileNameW(
       nullptr, executable.data(), static_cast<DWORD>(executable.size()));
@@ -78,7 +79,15 @@ std::string ProbeSlintRenderer(DWORD timeout_ms) {
     return "Unable to read renderer probe result: " + ErrorCode(GetLastError());
   }
   if (exit_code == kSlintRendererProbePreferSoftware) {
+    if (preference == SlintBackendPreference::gpu) return {};
     return "Selected software rendering for Intel integrated OpenGL graphics";
+  }
+  if (exit_code == kSlintProbeNoFrame) {
+    return "Slint renderer probe did not complete a frame after showing the window";
+  }
+  if (exit_code == kSlintProbeWindows10Radeon) {
+    if (preference == SlintBackendPreference::gpu) return {};
+    return "Selected software rendering to avoid toolbar flicker on Windows 10 Radeon graphics";
   }
   return exit_code == 0
              ? std::string{}
@@ -87,18 +96,47 @@ std::string ProbeSlintRenderer(DWORD timeout_ms) {
 
 }  // namespace
 
-SlintBackendSelection ConfigureWindowsSlintBackend(uint32_t probe_timeout_ms) {
+void ConfigureWindowsSlintFontFallback(std::string_view locale) {
+  // A launcher can supply its own complete fallback chain.
+  if (GetEnvironmentVariableW(L"SLINT_FONT_PATH", nullptr, 0) > 0) return;
+
+  if (locale == "zh-CN") {
+    slint::set_extra_font_fallback({"Microsoft YaHei", "DengXian", "Noto Sans CJK SC",
+                                    "Source Han Sans SC", "SimHei", "SimSun", "Microsoft JhengHei"});
+  } else if (locale == "zh-Hant") {
+    slint::set_extra_font_fallback({"Microsoft JhengHei", "Noto Sans CJK TC", "Source Han Sans TC",
+                                    "PMingLiU", "MingLiU", "Microsoft YaHei"});
+  } else if (locale == "ja") {
+    slint::set_extra_font_fallback({"Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "MS Gothic"});
+  } else if (locale == "ko") {
+    slint::set_extra_font_fallback({"Malgun Gothic", "Noto Sans CJK KR", "Gulim"});
+  } else {
+    slint::set_extra_font_fallback({});
+  }
+}
+
+SlintBackendSelection ConfigureWindowsSlintBackend(SlintBackendPreference preference,
+                                                 uint32_t probe_timeout_ms) {
   if (const char* requested = std::getenv("SLINT_BACKEND");
       requested && requested[0] != '\0') {
     return {true, requested, "Using explicitly requested Slint backend"};
   }
 
+  const char* backend = SlintBackendName(preference);
+  if (preference != SlintBackendPreference::automatic) {
+    if (_putenv_s("SLINT_BACKEND", backend) != 0)
+      return {false, {}, "Unable to apply the saved Slint backend"};
+    if (preference == SlintBackendPreference::software)
+      return {true, backend, "Using saved Slint backend"};
+  }
+
   // Slint creates its own GL context. A successful SDL/WGL capability check
   // cannot validate it, and a Rust panic cannot be caught by C++ exceptions.
   // Exercise Slint in a separate process without touching GL in this process.
-  const std::string error = ProbeSlintRenderer(probe_timeout_ms);
+  const std::string error = ProbeSlintRenderer(probe_timeout_ms, preference);
   if (error.empty()) {
-    return {true, "default", "Slint renderer probe rendered successfully"};
+    return {true, preference == SlintBackendPreference::gpu ? backend : "default",
+            "Slint renderer probe rendered successfully"};
   }
 
   // _putenv_s updates the CRT and the OS environment read by slint_cpp.dll.

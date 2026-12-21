@@ -41,7 +41,7 @@ constexpr DWORD kWindowsServiceSasTimeoutMs = 500;
 
 bool IsTransientWindowsServiceStatusError(const std::string &error) {
   return error == "pipe_unavailable" || error == "pipe_connect_failed" ||
-         error == "pipe_read_failed";
+         error == "pipe_read_failed" || error == "interactive_state_pending";
 }
 
 RemoteAction
@@ -111,7 +111,7 @@ void GuiRuntime::HandleWindowsServiceIntegration() {
   static unsigned int last_logged_service_error_code = 0;
   static std::string last_logged_service_error;
 
-  if (!is_server_mode_ || peer_ == nullptr) {
+  if (!is_server_mode_) {
     ResetLocalWindowsServiceState(true);
     return;
   }
@@ -120,7 +120,7 @@ void GuiRuntime::HandleWindowsServiceIntegration() {
     std::shared_lock lock(connection_status_mutex_);
     return std::any_of(connection_status_.begin(), connection_status_.end(),
                        [](const auto &entry) {
-                         return entry.second == MiniRtcConnectionStatus::MiniRtcConnectionConnected;
+                         return entry.second == MiniRtcConnectionConnected;
                        });
   }();
   if (!has_connected_remote) {
@@ -212,6 +212,21 @@ void GuiRuntime::HandleWindowsServiceIntegration() {
   }
   if (!result) return;
 
+  // Use the worker's desktop sample. WTS can block across lock/unlock and the
+  // user-session GUI must keep pumping messages while privacy is recovering.
+  const auto& mirror = local_host_status_.values;
+  if (managed_host_frontend_ && mirror.contains("controllers") &&
+      !mirror.at("controllers").empty()) {
+    if (result->user_desktop_recovered) {
+      privacy_.CaptureChanged(mirror.value("capture", false));
+      privacy_.ResumeAfterDesktopRecovery();
+    } else {
+      // A locked console can still deliver frames through the session helper.
+      if (mirror.value("capture", false)) privacy_.CaptureChanged(true);
+      privacy_.SuspendForDesktop();
+    }
+  }
+
   WindowsServiceInteractiveStatus status;
   const bool status_ok = ParseWindowsServiceInteractiveStatus(result->response, &status);
   const bool user_desktop_recovered = PreferUserDesktopInput(
@@ -233,12 +248,7 @@ void GuiRuntime::HandleWindowsServiceIntegration() {
       status.interactive_stage == "user-desktop";
   local_service_status_received_ =
       status_ok || previous_secure_desktop_interaction;
-  const bool service_was_available =
-      local_service_available_.exchange(status.available);
-  if (status.available && !service_was_available && !IsAdministratorProcess()) {
-    LOG_INFO("Unelevated host input routed through Windows service, including "
-             "elevated applications on the user desktop");
-  }
+  local_service_available_ = status.available;
   if (status.available) {
     if (keep_optimistic_secure_desktop) {
       local_interactive_stage_ = "secure-desktop";
@@ -295,7 +305,7 @@ void GuiRuntime::HandleWindowsServiceIntegration() {
       BuildWindowsServiceStatusAction(broadcast_status);
   std::string msg = remote_action.to_json();
   for (const auto& id : ConnectedControllers()) {
-    if (managed_host_frontend_ && id.rfind("lan/", 0) != 0) continue;
+    if (UsesHostMirror(id)) continue;
     const int ret = SendControllerData(id, msg.data(), msg.size(),
                                        control_data_label_.c_str());
     if (ret != 0) LOG_WARN("Windows service status send failed, ret={}", ret);

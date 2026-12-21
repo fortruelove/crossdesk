@@ -6,6 +6,7 @@ CrossDesk can reuse an existing X11 desktop or create a separate Xvfb desktop on
 
 Choose the mode that matches what you want to see:
 
+- For the X11 sign-in screen after boot, [enable Auto Start](USER_GUIDE_EN.md#linux-x11-login).
 - **Existing desktop and open apps:** start normally using the first section below.
 - **A separate desktop on a server:** use [Create a separate virtual desktop](#create-a-separate-virtual-desktop).
 - **Keep it running after closing the terminal:** see [Run as a service](#run-as-a-service).
@@ -40,6 +41,8 @@ Do not add `--headless-size` or `--headless-session` to reuse an existing deskto
 
 ## Terminal console
 
+For scripts, run `crossdesk --device-status` or `crossdesk --device-help` directly in a shell. Use a separate terminal with the same user and executable as the running host. Linux and Windows share the same [device commands, JSON output and exit codes](COMMAND_LINE.md#windows-和-linux-被控端设备管理).
+
 Headless mode keeps routine logs in files and displays the device ID, connection password, online status and command results in the terminal. SSH launches without a graphical environment enable this automatically; to request it explicitly:
 
 ```bash
@@ -60,22 +63,26 @@ Enter commands in that terminal while CrossDesk is running:
 | `help` | Print command help |
 | `quit` | Exit CrossDesk, preserving a reused desktop |
 
-The menu shares the GUI's `config.ini`. Each valid change is saved immediately; `cancel` discards the value being edited. Console status, menus, password messages and help follow the saved Chinese, English or Russian language setting. Command names remain the same.
+The menu shares the GUI's `config.ini`. Each valid change is saved immediately. Use `cancel` to discard the value being edited. Console status, menus, password prompts and help use the selected interface language. All languages use the same commands.
 
-H.264 automatically prefers hardware codecs, with software fallback when unavailable or initialization fails; AV1 uses software codecs. There is no separate hardware acceleration switch, and the legacy `hardware_video_codec` setting is removed automatically.
+Choose `h264`, `h265`, or `av1`. The default, `h265`, prefers H.265 when both peers support hardware HEVC and falls back to H.264 otherwise. Select `h264` to use H.264 exclusively. Upgrading maps the combined H.264/H.265 setting to `h265` and preserves AV1. Existing commands using `h264/h265` still select `h265`. H.264 prefers hardware codecs and falls back to software if hardware is unavailable or initialization fails. CUDA-enabled Linux x86-64 builds probe NVENC and NVDEC independently for AV1. SVT-AV1 handles encoding and dav1d handles decoding when the corresponding hardware is unavailable. There is no separate hardware acceleration switch, and the legacy `hardware_video_codec` setting is removed automatically.
 
 | Key | Values / format | When applied |
 | --- | --- | --- |
-| `language` | `zh-CN` / `en-US` / `ru-RU` | Immediately, including the GUI; retained on restart |
-| `codec` | `h264` / `av1` | Reconnect after saving |
-| `turn` | `off` / `auto` / `udp` / `tcp` | Reconnect; UDP/TCP force relay use |
-| `server_host` | Hostname, IP, or HTTPS/WSS signaling URL, with optional path and explicit port | Reconnect if self-hosting is enabled; otherwise saved for later |
+| `language` | `system` / `zh-CN` / `en-US` / `ru-RU` / `zh-Hant` / `ja` / `ko` / `de` / `fr` / `es` / `pt-BR` / `tr` / `he` / `vi` | Applies immediately to the console and GUI and persists after restart |
+| `codec` | `h264` / `h265` / `av1` | Reconnect after saving |
+| `turn` | `off` / `auto` / `udp` / `tcp` / `relay` | Applies to the next connection. `udp` and `tcp` force the specified relay protocol. `relay` uses only relays provided by the server. |
+| `network_proxy` | `http://proxy:8080`, `socks5://proxy:1080`, `system`, or `off` | Routes ID signaling and the TCP relay for remote sessions through the selected proxy |
+| `signaling_proxy` | An HTTP proxy such as `proxy.example:8080`, or `off` for direct access | Reconnects to the ID server through the selected route |
+| `server_host` | Hostname, IP, or HTTPS/WSS signaling URL, with optional path and explicit port | Set while using the public service. Use `server use` for a complete address when switching between hosts. |
 | `server_port` | `1`–`65535` | Same as server host |
 | `self_hosted` | `on` / `off` | Configure host/port first, then enable; reconnect |
-| `privacy` | `on` / `off` | Automatic privacy screen on subsequent connections |
+| `privacy` | `on` / `off` | Off by default. Enable it to turn on the privacy screen on subsequent connections. |
+| `lock_on_disconnect` | `on` / `off` | Off by default. When enabled, CrossDesk requests a desktop lock after the last controller disconnects. The desktop session must support locking. |
 | `file_path` | Existing writable absolute directory, or `default` | Subsequent received files; spaces need no extra quotes |
 | `autostart` | `on` / `off` | Next graphical desktop login, not a system boot service |
 | `daemon` | `on` / `off` | Next normal-mode start; the headless console remains in the foreground |
+| `keep_awake` | `off` / `ac` / `always` | Prevent idle sleep with no remote connections. Defaults to `off`. Choose `ac` for external power only or `always` to include battery power. The display can still turn off. |
 
 Example commands inside the running console:
 
@@ -88,11 +95,13 @@ settings set codec av1
 settings set file_path /home/user/Received Files
 ```
 
+Use `server list` to list saved servers, `server use rd.example.com:443/team` to save and select one, or `server use public` to return to the public service. Check progress with `server status` or cancel with `server cancel`. See [upgrading a self-hosted device](SELF_HOSTING_EN.md#upgrading-a-self-hosted-device) for legacy ID confirmation.
+
 Connection settings cannot change while a remote session is connected/connecting or a password change is unresolved. Switching signaling servers may change the device identity; use `status` after reconnection. Quality/frame rate are controlled by the viewer, and headless Linux capture uses X11; those options are not additional mutable global settings.
 
 Password changes require a signaling connection. The console reports submission, server confirmation and reconnection, using the GUI's existing persistence and timeout recovery flow. Invalid input, offline changes and pending requests produce concise messages. A password change reconnects the host.
 
-Startup prints the existing log location. Logs retain their original `crossdesk-YYYYMMDD-HHMMSS.log` and `minirtc-YYYYMMDD-HHMMSS.log` names and rotation policy, with no extra headless log file. Bootstrap diagnostics use the CrossDesk logger; terminal log copies and direct third-party stdout/stderr output are silenced. Credential display goes directly to the terminal, not through the logger. Noninteractive output (services or redirection) hides the plaintext password. End-of-input does not terminate a background service.
+The console prints the CrossDesk log path at startup. Look in `crossdesk.log` for startup and desktop selection, and in `minirtc.log` for transport diagnostics. Each log rotates at 5 MiB, keeps up to three backups and reuses the same files across restarts. The interactive console displays the device ID and password directly. Noninteractive output hides the plaintext password, and a background service continues running when standard input closes.
 
 The interactive console stays in the foreground regardless of the built-in daemon setting. Exit any older instance and start the new build to use these commands.
 
