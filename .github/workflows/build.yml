@@ -150,10 +150,7 @@ jobs:
 
     container:
       image: ${{ matrix.image }}
-      # Authenticate the pull before the job starts on shared runners.
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # The image is public and digest-pinned. Forks have no registry credentials.
       options: --user root
 
     steps:
