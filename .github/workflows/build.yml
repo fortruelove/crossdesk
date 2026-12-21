@@ -751,10 +751,19 @@ jobs:
           test -s "$linux"
           test -s "$installer"
           test -s "$portable"
+          upstream_tag=v1.7.13-4-20261221
+          upstream_notes=".github/release-notes/${upstream_tag%-*}.md"
+          test -s "$upstream_notes"
+          # Use the same opening line as the client and the latest upstream
+          # section, without older releases or links to other download packages.
+          intro=$(jq -er '."zh-CN"[1]' apps/desktop/resources/release-notes.json)
+          [[ "$intro" == *"${upstream_tag#v}"* ]]
           {
-            echo 'Windows x64 安装版为 .exe，便携版为 .zip。Ubuntu amd64 安装包为 .deb。'
+            echo "$intro"
+            awk 'NR == 1 { next } /^## / || /^\*\*完整变更/ { exit } { print }' "$upstream_notes"
+            echo '### 本版安装包'
             echo
-            jq -r '."zh-CN"[] | "- " + .' apps/desktop/resources/release-notes.json
+            echo 'Windows x64 安装版为 .exe，便携版为 .zip。Ubuntu amd64 标准安装包为 .deb。'
             echo
             cat "$RUNNER_TEMP/fork-windows-update.txt"
           } > "$RUNNER_TEMP/fork-release-notes.md"

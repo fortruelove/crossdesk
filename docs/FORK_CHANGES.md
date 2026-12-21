@@ -30,4 +30,4 @@
 2. 优先检查 `stream_window.slint`、`gui_application.cpp`、Windows 渲染器探测、升级器、发布工作流和 iOS 设置保存这些交叉修改点。
 3. 运行标题栏、老板键、Windows 服务、更新检查和签名校验回归测试。Windows 包需分别检查安装版和便携版。在有条件时用 Intel 核显实机确认普通窗口的显示和点击位置。
 4. 发布前核对新旧客户端使用的 fork 更新公钥一致，各平台签名分别绑定最终安装 EXE 和 DEB。仓库 Actions 中使用 `CROSSDESK_UPDATE_PUBLIC_KEY` 变量和 `CROSSDESK_UPDATE_PRIVATE_KEY` 密钥。升级器只接受版本号更高的包。
-5. 更新本文件的上游基线、功能清单和回归要点。移动端使用其独立版本号。
+5. 更新本文件的上游基线、功能清单和回归要点。将发布工作流的 `upstream_tag` 与各语言更新说明首条的上游版本同步。GitHub 发布页引用上游对应版本的最新一节，客户端沿用各语言原有更新条目。移动端使用其独立版本号。
