@@ -7,7 +7,7 @@
 | 改动 | 行为和主要代码 |
 | --- | --- |
 | 远控标题栏 | 沿用上游 DisplayTabs，直接点标签切换，点标签内的窗口图标可单独打开显示器。保留连接时长，并在 Windows 标题栏命中测试中给它留出宽度。连接信息支持悬停查看、点击固定、再次点击或点击外部关闭。见 `87e150ce`、`apps/desktop/src/gui/ui/stream_window.slint`、`gui_application.cpp` 和 `slint_stream_render_test.cpp`。 |
-| Windows 自定义老板键 | 设置里可录入两个相同或不同的按键，按同一组合隐藏或恢复控制方本机窗口。见 `7f5990e7` 及 `boss_key_gesture_test`。 |
+| Windows 自定义老板键 | 设置里可录入两个相同或不同的按键，按同一组合隐藏或恢复控制方本机窗口。见 `7f5990e7` 及 `boss_key_gesture_test`、`windows_keyboard_capturer_test`。 |
 | Windows 便携版服务兼容 | 可复用已正确注册且仍有效的安装版锁屏控制服务，避免启动时误要求修复服务路径。见 `8574ee4d` 及 `windows_service_lifetime_test`。 |
 | Intel 核显窗口兼容 | Windows 启动探测在实际 OpenGL 渲染器为可识别的 Intel 核显时选择软件渲染，修复在实际 UHD 630 操作机验证过的标题栏裁切和点击错位。规则按显卡名称识别系列，并将名称不明确的 Arc 交给默认探测。见 `apps/desktop/src/platform/windows/gui/slint_backend.*`、`slint_renderer_probe.cpp` 和 `slint_stream_render_test.cpp`。 |
 | GitHub 更新和一键安装 | 桌面客户端只检查本 fork 的正式 Release。Windows x64 安装版和 Linux amd64 标准 DEB 版验证 Ed25519 签名、安装包大小与 SHA-256，复用上游升级器执行安装和重启。首次需手动安装含发布公钥的版本。见 `version_checker.cpp`、`updater/update_core.cpp`、`.github/scripts/sign_fork_windows_update.py` 和 [更新说明](UPDATER.md)。 |
@@ -21,6 +21,7 @@
 - 上游的升级下载器已移到 `updater/package_download.cpp`。版本查询固定用 `api.github.com/repos/fortruelove/crossdesk/releases/latest`，签名内的下载链接须与本仓库、标签和文件名逐字匹配。只有 GitHub 的发布附件存储可以接收一次 HTTPS 跳转。
 - 保留旧版能识别的末行 `crossdesk-windows-update` 注释。Windows 签名仍在顶层，另在 `linux-amd64` 字段放标准 DEB 的独立签名。Windows 便携包手动更新。此分支跳过上游的外部版本清单上传。
 - Intel 核显检测只影响自动渲染模式。上游新增的手动选择、无首帧和 Windows 10 Radeon 兼容逻辑保留。可用 `slint_stream_render_test` 验证不同标题栏高度的画面起点、按钮命中和连接面板交互。
+- 发布流程使用上游 `actions.lock` 固定的依赖版本。调整 Actions 时核对锁文件和版本号，并保留上游 `$/.github/actions/ensure-xmake` 的引用形式。Linux 构建使用已固定摘要的公开镜像，无需原作者的 Docker Hub 账号。
 - Windows 本机构建若将 Xmake 缓存放在 Git 工作区内，可将 `GIT_CEILING_DIRECTORIES` 设置为该缓存的父目录。检查日志中的 `Skipped patch`，确保 libnice 和 websocketpp 的补丁全都应用。切换 MiniRTC 版本时应使用子模块指定的 LF 换行符。
 
 ## 合并新版上游时

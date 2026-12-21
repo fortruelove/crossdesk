@@ -258,7 +258,7 @@ function setup_targets()
         target("windows_keyboard_capturer_test")
             set_kind("binary")
             set_default(false)
-            add_includedirs("apps/desktop/src/platform/windows/input",
+            add_includedirs("apps/desktop/src", "apps/desktop/src/platform/windows/input",
                 "apps/desktop/src/platform/common/input",
                 "apps/desktop/src/device_controller", "apps/desktop/src/common",
                 "apps/desktop/src/log", "libs/wire/include")

@@ -38,7 +38,7 @@ void Expect(bool condition, const char* message) {
 
 HWND Foreground() { return foreground; }
 DWORD WindowProcess(HWND, LPDWORD process) {
-  *process = GetCurrentProcessId();
+  if (process) *process = GetCurrentProcessId();
   return GetCurrentThreadId();
 }
 SHORT AsyncKey(int code) { return windows_down[code] ? SHORT(0x8000) : 0; }

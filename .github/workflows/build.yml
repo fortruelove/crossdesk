@@ -612,7 +612,12 @@ jobs:
         if: github.repository == 'fortruelove/crossdesk'
         shell: pwsh
         run: |
-          foreach ($test in 'version_checker_test','update_checker_test','fork_signaling_test','boss_key_gesture_test','windows_service_lifetime_test','slint_stream_render_test') {
+          $tests = @(
+            'version_checker_test', 'update_checker_test', 'fork_signaling_test',
+            'boss_key_gesture_test', 'windows_keyboard_capturer_test', 'windows_service_lifetime_test',
+            'slint_stream_render_test', 'slint_popup_render_test', 'path_manager_portable_test'
+          )
+          foreach ($test in $tests) {
             xmake build -y $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             xmake run $test
