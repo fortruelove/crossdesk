@@ -3,6 +3,12 @@
 .xmake-toolchain-cache/
 build/
 /logs/
+
+# Generated desktop packages must not mark the next build as dirty.
+/apps/desktop/scripts/windows/crossdesk-win-*.exe
+/apps/desktop/scripts/windows/crossdesk-win-*-portable-*.zip
+/crossdesk*-linux-*.deb
+/releases/linux/
 apps/ios/Vendor/
 apps/ios/DerivedData*/
 apps/ios/.xmake/

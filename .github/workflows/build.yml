@@ -165,7 +165,7 @@ jobs:
 
       - name: Ensure minimum Xmake version
         id: xmake
-        uses: ./.github/actions/ensure-xmake
+        uses: $/.github/actions/ensure-xmake
         with:
           minimum-version: ${{ env.XMAKE_MIN_VERSION }}
           cache-key: ${{ matrix.image }}
@@ -367,7 +367,7 @@ jobs:
 
       - name: Ensure minimum Xmake version
         id: xmake
-        uses: ./.github/actions/ensure-xmake
+        uses: $/.github/actions/ensure-xmake
         with:
           minimum-version: ${{ env.XMAKE_MIN_VERSION }}
 
@@ -543,7 +543,7 @@ jobs:
 
       - name: Ensure minimum Xmake version
         id: xmake
-        uses: ./.github/actions/ensure-xmake
+        uses: $/.github/actions/ensure-xmake
         with:
           minimum-version: ${{ env.XMAKE_MIN_VERSION }}
 
@@ -719,18 +719,18 @@ jobs:
     env:
       VERSION_NUM: ${{ needs.prepare-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: crossdesk-linux-amd64-${{ needs.prepare-version.outputs.version }}
           path: release
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: crossdesk-win-x64-${{ needs.prepare-version.outputs.version }}
           path: release
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: crossdesk-win-x64-portable-${{ needs.prepare-version.outputs.version }}
           path: release
