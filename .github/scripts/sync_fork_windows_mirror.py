@@ -61,29 +61,34 @@ def check_files(directory, filename):
         raise ValueError("Unexpected mirror contents")
 
 
-def publish(root, version, key, installer=None):
+def publish(root, version, key, installer=None, replace_sha256=None):
     package, envelope = latest(version, key)
     current = root / "current"
     previous = None
+    new = root / ("v" + version)
     if current.is_symlink():
         target = os.readlink(current)
-        if not re.fullmatch("v" + VERSION, target):
+        match = re.fullmatch(r"v(" + VERSION + r")(?:-[0-9a-f]{12})?", target)
+        if not match:
             raise ValueError("Unknown mirror directory")
         previous = root / target
-        old_name = f"crossdesk-win-x64-{target[1:]}.exe"
+        old_version = match[1]
+        old_name = f"crossdesk-win-x64-{old_version}.exe"
         check_files(previous, old_name)
-        if tuple(map(int, target[1:].split("."))) > tuple(map(int, version.split("."))):
+        if tuple(map(int, old_version.split("."))) > tuple(map(int, version.split("."))):
             raise ValueError("Refusing a downgrade")
-        if target == "v" + version:
+        if old_version == version:
             with (previous / old_name).open("rb") as existing:
-                if (json.loads((previous / "windows.json").read_bytes()) != envelope or
-                        hashlib.file_digest(existing, "sha256").hexdigest() != package["sha256"]):
-                    raise ValueError("Existing release differs from the signed file")
-            print(f"Verified current {target}")
-            return
+                digest = hashlib.file_digest(existing, "sha256").hexdigest()
+            if (digest == package["sha256"] and
+                    json.loads((previous / "windows.json").read_bytes()) == envelope):
+                print(f"Verified current {target}")
+                return
+            if digest != replace_sha256:
+                raise ValueError("Same-version replacement needs the previous installer digest")
+            new = root / f"v{version}-{package['sha256'][:12]}"
     elif current.exists():
         raise ValueError("Unknown mirror entry")
-    new = root / ("v" + version)
     if new.exists() or new.is_symlink():
         raise ValueError("Refusing to overwrite existing files")
     with tempfile.TemporaryDirectory(dir=root, prefix=".upload-") as temp:
@@ -130,6 +135,7 @@ if __name__ == "__main__":
     parser.add_argument("version")
     parser.add_argument("public_key", help="Pinned Ed25519 public key from the installed fork")
     parser.add_argument("--installer", type=Path, help="Local copy of the GitHub release installer")
+    parser.add_argument("--replace-sha256", help="Only for an approved reissue of the same version")
     args = parser.parse_args()
     base = Path("/opt/crossdesk-updates")
     if not base.is_dir() or base.is_symlink():
@@ -137,4 +143,5 @@ if __name__ == "__main__":
     os.umask(0o022)
     with (base / ".publish.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        publish(base, args.version, Ed25519PublicKey.from_public_bytes(bytes.fromhex(args.public_key)), args.installer)
+        publish(base, args.version, Ed25519PublicKey.from_public_bytes(bytes.fromhex(args.public_key)),
+                args.installer, args.replace_sha256)

@@ -25,7 +25,7 @@ class MirrorTest(unittest.TestCase):
         self.network = mock.patch.object(mirror, "fetch", side_effect=self.fetch)
         self.network.start()
         self.addCleanup(self.network.stop)
-        self.version = "1.7.13.5"
+        self.version = "9.8.7.1"
         self.manifest = self.release(self.version)
 
     def sign(self, payload, *unused):
@@ -52,8 +52,8 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(url, f"{mirror.RELEASE}/v{self.version}/crossdesk-win-x64-{self.version}.exe")
         return io.BytesIO(self.data)
 
-    def publish(self):
-        mirror.publish(self.root, self.version, self.key.public_key())
+    def publish(self, **kwargs):
+        mirror.publish(self.root, self.version, self.key.public_key(), **kwargs)
 
     def test_only_signed_windows_metadata(self):
         package, envelope = mirror.latest(self.version, self.key.public_key())
@@ -72,7 +72,19 @@ class MirrorTest(unittest.TestCase):
             raise
         self.publish()
         previous = (self.root / "current").resolve()
-        self.version = "1.7.13.6"
+        # Reissuing an existing version requires the exact previous digest.
+        old_hash = hashlib.sha256(self.data).hexdigest()
+        self.data += b" new build"
+        self.manifest = self.release(self.version)
+        for wrong in (None, "0" * 64):
+            with self.assertRaises(ValueError):
+                self.publish(replace_sha256=wrong)
+        self.assertEqual(previous, (self.root / "current").resolve())
+        self.publish(replace_sha256=old_hash)
+        self.assertFalse(previous.exists())
+        previous = (self.root / "current").resolve()
+        self.publish()
+        self.version = "9.8.7.2"
         self.manifest = self.release(self.version)
         original = self.data
         self.data = b"X" + original[1:]
@@ -83,8 +95,8 @@ class MirrorTest(unittest.TestCase):
         self.publish()
         self.assertFalse(previous.exists())
         self.assertEqual({item.name for item in (self.root / "current").iterdir()},
-                         {"windows.json", "crossdesk-win-x64-1.7.13.6.exe"})
-        self.version = "1.7.13.5"
+                         {"windows.json", "crossdesk-win-x64-9.8.7.2.exe"})
+        self.version = "9.8.7.1"
         self.manifest = self.release(self.version)
         with self.assertRaises(ValueError):
             self.publish()

@@ -242,6 +242,24 @@ def check_tools(snapshot):
     return mcp["version"]
 
 
+def fork_version(upstream, revision=0):
+    """Use the same four-part version in the desktop UI, tag and Windows resource."""
+    raw = upstream.removeprefix("v")
+    dotted = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)\.(0|[1-9][0-9]*)", raw)
+    if dotted:
+        base, patch = dotted[1], int(dotted[2])
+        validate_version(base)
+    else:
+        base, tool = client_release_versions(raw)
+        patch = int(tool.split("-")[1]) if "-" in tool else 0
+    if not 0 <= revision <= 99:
+        raise ValueError("Fork revision must be between 0 and 99")
+    result = f"{base}.{patch * 100 + revision}"
+    if any(int(part) > 65535 for part in result.split(".")):
+        raise ValueError("Fork version exceeds the Windows version resource limit")
+    return result
+
+
 def check_release(snapshot, version):
     # A fork desktop revision is independent of the mobile build numbers and
     # the upstream npm patch. All components must share the same base version.
@@ -311,6 +329,9 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__,
         epilog="Setting or bumping a client release also updates CLI, MCP, DSH and the native CLI dependency. Mobile build numbers remain independent. Use set client X.Y.Z-N for a hotfix.")
     sub = result.add_subparsers(dest="command", required=True)
+    fork = sub.add_parser("fork", help="Print a four-part desktop version for an upstream release")
+    fork.add_argument("upstream", help="Upstream X.Y.Z.N version or desktop release tag")
+    fork.add_argument("--revision", type=int, default=0, help="Fork fix number (0 to 99)")
     show = sub.add_parser("show", help="Show current versions")
     show.add_argument("component", nargs="?", choices=COMPONENT_CHOICES)
     show.add_argument("--json", action="store_true", help="Print machine-readable values")
@@ -339,6 +360,9 @@ def parser():
 
 def main(argv=None, root=ROOT):
     args = parser().parse_args(argv)
+    if args.command == "fork":
+        print(fork_version(args.upstream, args.revision))
+        return
     snapshot = Snapshot(root)
     if args.command in ("show", "check"):
         selected = (args.component,) if args.component else COMPONENTS

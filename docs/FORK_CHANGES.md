@@ -1,6 +1,6 @@
 # CrossDesk fork 改动记录
 
-本 fork 为 [fortruelove/crossdesk](https://github.com/fortruelove/crossdesk)，维护分支为 `codex/self-hosted-signaling-default`。桌面版 `v1.7.13.5` 与 [v1.7.13.4](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.13.4) 都基于原作者的 [v1.7.13-4-20261221](https://github.com/kunkundi/crossdesk/releases/tag/v1.7.13-4-20261221)，上游提交为 `0fb3dc99f1ac5d9f665a0e192d2375912cec385a`。更早的 [v1.7.7.2](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.7.2) 基于 `v1.7.7-20261124`。
+本 fork 为 [fortruelove/crossdesk](https://github.com/fortruelove/crossdesk)，维护分支为 `codex/self-hosted-signaling-default`。桌面版 [v1.7.13.4](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.13.4) 基于原作者的 [v1.7.13-4-20261221](https://github.com/kunkundi/crossdesk/releases/tag/v1.7.13-4-20261221)，上游提交为 `0fb3dc99f1ac5d9f665a0e192d2375912cec385a`。更早的 [v1.7.7.2](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.7.2) 基于 `v1.7.7-20261124`。
 
 ## 需要随上游版本保留的改动
 
@@ -16,7 +16,15 @@
 
 桌面和移动端的默认信令为上游 `api.crossdesk.cn:9099`。用户自行配置的服务器保存于客户端本地。早期 fork 的私有默认地址已回退，合并时不要把历史默认值带回安装包。
 
-## 1.7.13.5 更新下载和云镜像
+## 后续桌面版本编号
+
+本次同版本替换保留 `1.7.13.4`。已安装首次发布包的用户如需立刻启用下载优化，需手动安装替换包。以后软件显示、GitHub 标签、附件名和签名清单统一使用四段数字。保留上游前三段，第四段为上游补丁号乘以 100 加自己的修订号（0 至 99），上游没带补丁号时按 0 计算。合并新补丁时修订号归零。本规则从下次发布开始，避免旧检查器忽略五段标签。
+
+- `python -B scripts/version.py fork 1.7.14.1` 输出 `1.7.14.100`。也可输入上游的日期标签。
+- `python -B scripts/version.py fork 1.7.14.1 --revision 1` 输出 `1.7.14.101`。上游 `1.7.14.2` 对应 `1.7.14.200`。
+- 复用已发布标签时，工作流只暂存新包和公开签名。先验收，再单独更换原发布页附件和末行签名。云端同版本替换另需 `--replace-sha256 <原安装包哈希>`。
+
+## 1.7.13.4 重打包的更新下载和云镜像
 
 - Windows 的更新线路与远控线路独立。合并时保留 `GetUpdateProxy()`、`CheckUpdateViaProxy()`、`updater/download_routes.h` 和 `updater/package_download.cpp`。应用内全局代理、环境代理均可固定线路。没有显式代理时，查询优先直连，安装包比较直连、系统代理和签名镜像。
 - Windows 的签名载荷保留原 GitHub 地址，并增加可选的 `mirror` 字段。旧版可继续用原地址。镜像不接受重定向。Linux、便携版和移动端不增加镜像。用 `fork_signaling_test`、`update_checker_test`、`fork_windows_update_test` 和 `.github/scripts/test_fork_windows_mirror.py` 回归验证。

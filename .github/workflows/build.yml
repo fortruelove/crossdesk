@@ -751,8 +751,20 @@ jobs:
           python3 .github/scripts/sign_fork_windows_update.py "$VERSION_NUM" \
             "release/crossdesk-win-x64-${VERSION_NUM}.exe" \
             --linux "release/crossdesk-linux-amd64-${VERSION_NUM}.deb" > "$RUNNER_TEMP/fork-windows-update.txt"
+      # Reissued tags only stage artifacts. Keep the current release online
+      # until the replacement files and their signatures have been verified.
+      - name: Retain the public update signatures for verification
+        uses: actions/upload-artifact@v6.0.0
+        with:
+          name: crossdesk-update-signatures-${{ env.VERSION_NUM }}
+          path: ${{ runner.temp }}/fork-windows-update.txt
+          if-no-files-found: error
       - name: Publish both Windows packages and the Ubuntu package together
         run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
+            echo "Existing release preserved. Verify the signed artifacts before replacement."
+            exit 0
+          fi
           installer="release/crossdesk-win-x64-${VERSION_NUM}.exe"
           portable="release/crossdesk-win-x64-portable-${VERSION_NUM}.zip"
           linux="release/crossdesk-linux-amd64-${VERSION_NUM}.deb"
@@ -762,24 +774,12 @@ jobs:
           upstream_tag=v1.7.13-4-20261221
           upstream_notes=".github/release-notes/${upstream_tag%-*}.md"
           test -s "$upstream_notes"
-          # Match the client and distinguish fork changes from upstream notes.
+          # Use the same opening line as the client and the latest upstream
+          # section, without older releases or links to other download packages.
           intro=$(jq -er '."zh-CN"[1]' apps/desktop/resources/release-notes.json)
           [[ "$intro" == *"${upstream_tag#v}"* ]]
           {
             echo "$intro"
-            echo
-            echo '### 相比 1.7.13.4'
-            echo
-            jq -er '."zh-CN"[2]' apps/desktop/resources/release-notes.json
-            echo
-            echo '更新来源仍为本仓库。镜像只保留最新版 Windows 安装包与签名信息。下载中断时，客户端可改用其余可用线路，完成后校验签名、文件大小和 SHA-256。'
-            echo
-            echo '本次升级由旧版下载器执行。如下载慢，可从本页手动下载安装版。自动择快从安装此版后的下一次更新生效。'
-            echo
-            echo '### 已适配的上游更新'
-            echo
-            echo '[查看 1.7.7.2 至 1.7.13.4 的完整记录](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.13.4)'
-            echo
             awk 'NR == 1 { next } /^## / || /^\*\*完整变更/ { exit } { print }' "$upstream_notes"
             echo '### 本版安装包'
             echo
