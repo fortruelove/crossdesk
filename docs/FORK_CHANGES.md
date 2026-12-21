@@ -1,6 +1,6 @@
 # CrossDesk fork 改动记录
 
-本 fork 为 [fortruelove/crossdesk](https://github.com/fortruelove/crossdesk)，维护分支为 `codex/self-hosted-signaling-default`。桌面版 `v1.7.13.4` 基于原作者的 [v1.7.13-4-20261221](https://github.com/kunkundi/crossdesk/releases/tag/v1.7.13-4-20261221)，上游提交为 `0fb3dc99f1ac5d9f665a0e192d2375912cec385a`。上一版 [v1.7.7.2](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.7.2) 基于 `v1.7.7-20261124`。
+本 fork 为 [fortruelove/crossdesk](https://github.com/fortruelove/crossdesk)，维护分支为 `codex/self-hosted-signaling-default`。桌面版 `v1.7.13.5` 与 [v1.7.13.4](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.13.4) 都基于原作者的 [v1.7.13-4-20261221](https://github.com/kunkundi/crossdesk/releases/tag/v1.7.13-4-20261221)，上游提交为 `0fb3dc99f1ac5d9f665a0e192d2375912cec385a`。更早的 [v1.7.7.2](https://github.com/fortruelove/crossdesk/releases/tag/v1.7.7.2) 基于 `v1.7.7-20261124`。
 
 ## 需要随上游版本保留的改动
 
@@ -15,6 +15,13 @@
 | iOS 自托管设置保存 | 保存后立即持久化，并处理旧设置迁移和进入后台时的保存。现与上游代理和分服务器历史记录共用 setNetworkSettings。落盘成功后才替换活动配置，后台保存延迟到回前台才重新连接。见 `bd40cd69` 和 `apps/ios/CrossDeskMobile/RemoteSessionModel.swift`。 |
 
 桌面和移动端的默认信令为上游 `api.crossdesk.cn:9099`。用户自行配置的服务器保存于客户端本地。早期 fork 的私有默认地址已回退，合并时不要把历史默认值带回安装包。
+
+## 1.7.13.5 更新下载和云镜像
+
+- Windows 的更新线路与远控线路独立。合并时保留 `GetUpdateProxy()`、`CheckUpdateViaProxy()`、`updater/download_routes.h` 和 `updater/package_download.cpp`。应用内全局代理、环境代理均可固定线路。没有显式代理时，查询优先直连，安装包比较直连、系统代理和签名镜像。
+- Windows 的签名载荷保留原 GitHub 地址，并增加可选的 `mirror` 字段。旧版可继续用原地址。镜像不接受重定向。Linux、便携版和移动端不增加镜像。用 `fork_signaling_test`、`update_checker_test`、`fork_windows_update_test` 和 `.github/scripts/test_fork_windows_mirror.py` 回归验证。
+- GitHub 正式版发布完成后，在已配置的镜像主机执行 `python3 .github/scripts/sync_fork_windows_mirror.py <四段版本号> <已核对的发布公钥十六进制>`。服务器直连 GitHub 附件慢时，可在末尾加 `--installer <已上传的同一安装包>`。主机需 Python 3.11 以上及 `cryptography`。不要向镜像主机发送签名私钥。
+- 发布工具要求 GitHub 当前正式版本号一致，核验签名、平台、文件名、大小及哈希。切换 `/opt/crossdesk-updates/current` 后只清理上一版受管文件。静态路径 `/crossdesk-updates/` 仅提供最新版 EXE 和 `windows.json`。验收时检查 HTTP 206、签名内容和完整包哈希，在 Windows 运行 `fork_signaling_test --live-no-proxy` 及 `fork_signaling_test --live-update` 实测。两个模式都只下载和校验，不执行安装。
 
 ## 1.7.13.4 合并要点
 

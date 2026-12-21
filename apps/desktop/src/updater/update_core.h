@@ -34,6 +34,7 @@ struct Artifact {
   std::string url;
   std::string sha256;
   std::uint64_t size = 0;
+  std::string mirror;
 };
 
 // Only temporary transfer failures may restart a background download.

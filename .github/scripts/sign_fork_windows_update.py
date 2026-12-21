@@ -30,6 +30,10 @@ def sign_package(artifact: Path, version: str, platform: str, filename: str):
                 "https://github.com/fortruelove/crossdesk/releases/download/"
                 f"v{version}/{filename}"
             ),
+            # Only Windows installers opt in. Older readers still verify and
+            # download the canonical GitHub URL in the same signed payload.
+            **({"mirror": f"https://yupu.fun/crossdesk-updates/{filename}"}
+               if platform == "windows-x64" else {}),
             "size": size,
             "sha256": checksum,
         },

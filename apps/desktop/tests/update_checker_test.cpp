@@ -1,5 +1,6 @@
 #include "update_checker.h"
 #include "updater/update_core.h"
+#include "updater/download_routes.h"
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -187,6 +188,46 @@ bool TestForkPackages() {
                DownloadUrl(manifest, "linux-arm64", "1.7.13.4") == tag);
   Artifact package{"windows-x64", "1.7.13.4", exe, base + exe};
   ok &= Expect("GitHub accepts only the exact release and filenames", IsForkPackage(package));
+  const std::string mirror = "https://updates.example.org/crossdesk-updates/";
+  package.mirror = mirror + exe;
+  ok &= Expect("an optional signed Windows mirror must serve the same filename", IsForkPackage(package));
+  for (auto invalid : {"http://example.org/crossdesk-updates/", "https://bad@example.org/crossdesk-updates/",
+                       "https://example.org/other/", "https://example.org/crossdesk-updates/../",
+                       "https://example.org/?/crossdesk-updates/", "https:///crossdesk-updates/"}) {
+    package.mirror = invalid + exe;
+    ok &= Expect("reject malformed mirror locations", !IsForkPackage(package));
+  }
+  package.mirror = mirror + "other.exe";
+  ok &= Expect("reject another Windows filename", !IsForkPackage(package));
+  Artifact linux_package{"linux-amd64", "1.7.13.4", deb, base + deb};
+  linux_package.mirror = mirror + deb;
+  ok &= Expect("the mirror is Windows only", !IsForkPackage(linux_package));
+  package.mirror = mirror + exe;
+  crossdesk::HttpProxyRoute route;
+  route.automatic = true;
+  auto routes = DownloadRoutes(package, route);
+  ok &= Expect("no system proxy still compares the mirror with direct GitHub",
+               routes.size() == 2 && routes[0] == Source::Direct && routes[1] == Source::Mirror);
+  route.url = "http://127.0.0.1:18088";
+  routes = DownloadRoutes(package, route);
+  ok &= Expect("automatic mode includes the system route", routes.size() == 3);
+  ChooseSource(routes, Source::Mirror);
+  ok &= Expect("fast mirror wins, a broken mirror can switch to GitHub",
+               routes.front() == Source::Mirror && NextSource(routes) && routes.front() != Source::Mirror);
+  ChooseSource(routes, Source::Configured);
+  ok &= Expect("fast proxy wins and each fallback is used at most once",
+               routes.front() == Source::Configured && NextSource(routes) &&
+               routes.front() == Source::Direct && !NextSource(routes));
+  route.automatic = false;
+  routes = DownloadRoutes(package, route);
+  ok &= Expect("no bypass of explicit proxy", routes.size() == 1 &&
+               routes.front() == Source::Configured && !NextSource(routes));
+  route.url.clear();
+  ok &= Expect("an explicit environment route also stays pinned", DownloadRoutes(package, route).size() == 1);
+  package.mirror.clear();
+  route.automatic = true;
+  ok &= Expect("older GitHub-only releases require no probe without a proxy",
+               DownloadRoutes(package, route).size() == 1);
   package.url = "https://downloads.crossdesk.cn/" + exe;
   ok &= Expect("the original CDN is not an installer source", !IsForkPackage(package));
   package.url = base + exe + "?mirror=1";

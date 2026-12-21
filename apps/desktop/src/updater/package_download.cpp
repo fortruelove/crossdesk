@@ -1,4 +1,5 @@
 #include "updater/update_core.h"
+#include "updater/download_routes.h"
 
 #include "common/private_file.h"
 #include "network/https_request.h"
@@ -9,6 +10,7 @@
 #include <deque>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -162,6 +164,8 @@ struct Transfer {
   Part part;
   std::ofstream& output;
   const std::atomic<bool>& cancel;
+  Source source;
+  bool probe;
   std::string expected_range;
   std::uint64_t received = 0;
   bool range_verified = false;
@@ -179,6 +183,7 @@ struct Transfer {
       const auto start = line.find_first_not_of(" \t");
       const auto end = line.find_last_not_of(" \t\r\n");
       if (start == line.npos || end == line.npos ||
+          t.source == Source::Mirror ||
           !IsGithubAssetLocation(line.substr(start, end - start + 1))) return 0;
       return length;
     }
@@ -206,6 +211,10 @@ struct Transfer {
       if (status != 200) return 0;
     } else if (status != 206 || !t.range_verified) {
       return 0;
+    }
+    if (t.probe) {
+      t.received += length;
+      return length;
     }
     // All callbacks run on the download worker, so seeks and writes cannot race.
     try {
@@ -238,14 +247,15 @@ class Download {
  public:
   Download(const Artifact& artifact, const HttpProxyRoute& proxy, std::atomic<int>& progress,
            const std::atomic<bool>& cancel, Clock::time_point deadline,
-           PartialPackage& partial, const DownloadCallbacks& callbacks)
+           PartialPackage& partial, const DownloadCallbacks& callbacks, std::deque<Source>& routes)
       : artifact_(artifact),
         proxy_(proxy),
         progress_(progress),
         cancel_(cancel),
         deadline_(deadline),
         partial_(partial),
-        callbacks_(callbacks) {
+        callbacks_(callbacks),
+        routes_(routes) {
     if (!multi_) throw std::runtime_error("Cannot initialize update download");
   }
 
@@ -268,6 +278,7 @@ class Download {
     }
     PublishProgress(completed_);
 
+    if (ranges && !pending_.empty() && routes_.size() > 1) SelectSource(pending_.front().offset);
     // Probe with the first real part. Start its peers as soon as the first
     // bytes confirm range support, without downloading multiple full bodies.
     bool confirmed = false;
@@ -278,7 +289,7 @@ class Download {
       const auto limit = confirmed ? concurrency_.limit : 1;
       while (!pending_.empty() && active_.size() < limit && now >= resume_) {
         throttled_ = false;
-        Start(pending_.front(), ranges);
+        Start(pending_.front(), ranges, routes_.front());
         pending_.pop_front();
       }
       if (active_.empty()) {
@@ -294,7 +305,7 @@ class Download {
       }
       auto bytes = completed_;
       for (const auto& entry : active_) bytes += entry.second.received;
-      if (!ranges) PublishProgress(bytes);
+      if (!ranges || proxy_.automatic) PublishProgress(bytes);
       if (ranges && bytes) {
         confirmed = true;
         concurrency_.Observe(Clock::now(), bytes, artifact_.size - bytes);
@@ -325,13 +336,77 @@ class Download {
     concurrency_.settled = true;
   }
 
-  void Start(Part part, bool ranges) {
-    auto request =
-        MakeHttpsRequest(proxy_, artifact_.url, true, static_cast<long>(kTimeout.count()));
+  void LogSource(const char* action) const {
+    const auto source = routes_.front();
+    const auto name = source == Source::Mirror ? "HTTPS mirror" :
+                      source == Source::Direct ? "GitHub direct" : "GitHub via system proxy";
+    Log(std::string(action) + name);
+  }
+
+  // Race one small identical range, including TLS and redirects. Probe bodies
+  // never touch the package, the resume map or the displayed progress.
+  void SelectSource(std::uint64_t offset) {
+    const Part sample{offset, std::min<std::uint64_t>(128 * 1024, artifact_.size - offset)};
+    const auto until = std::min(deadline_, Clock::now() + 8s);
+    for (const auto source : routes_) Start(sample, true, source, true);
+    std::optional<Source> winner;
+    std::deque<Source> failed;
+    while (!active_.empty() && !winner && Clock::now() < until) {
+      if (cancel_) throw std::runtime_error("Update cancelled");
+      int running = 0, queued = 0;
+      Check(curl_multi_perform(multi_.get(), &running));
+      while (auto* msg = curl_multi_info_read(multi_.get(), &queued)) {
+        if (msg->msg != CURLMSG_DONE) continue;
+        auto* handle = msg->easy_handle;
+        const auto& t = active_.at(handle);
+        if (msg->data.result == CURLE_OK && t.range_verified && t.received == sample.length) {
+          if (!winner) winner = t.source;
+        } else {
+          failed.push_back(t.source);
+        }
+        Check(curl_multi_remove_handle(multi_.get(), handle));
+        active_.erase(handle);
+      }
+      if (!winner && !active_.empty())
+        Check(curl_multi_poll(multi_.get(), nullptr, 0, static_cast<int>(kPoll.count()), nullptr));
+    }
+    // On a slow link, use the most validated bytes seen during the time budget.
+    std::uint64_t best = 0;
+    for (const auto& entry : active_) {
+      const auto& t = entry.second;
+      if (t.received > best) {
+        best = t.received;
+        if (!winner) ChooseSource(routes_, t.source);
+      }
+      Check(curl_multi_remove_handle(multi_.get(), entry.first));
+    }
+    active_.clear();
+    if (cancel_) throw std::runtime_error("Update cancelled");
+    if (winner) ChooseSource(routes_, *winner);
+    // Never retry a mirror that already failed. If no server supports ranges,
+    // retain GitHub's original full-file fallback and retry policy.
+    if (failed.size() == routes_.size()) {
+      routes_.erase(std::remove(routes_.begin(), routes_.end(), Source::Mirror), routes_.end());
+    } else {
+      for (const auto source : failed)
+        routes_.erase(std::remove(routes_.begin(), routes_.end(), source), routes_.end());
+    }
+    LogSource("Update selected ");
+    concurrency_.since = Clock::now();
+  }
+
+  void Start(Part part, bool ranges, Source source, bool probe = false) {
+    const bool mirror = source == Source::Mirror;
+    HttpProxyRoute direct;
+    direct.automatic = true;
+    auto request = MakeHttpsRequest(source == Source::Configured ? proxy_ : direct,
+                                    mirror ? artifact_.mirror : artifact_.url, !mirror,
+                                    probe ? 8L : static_cast<long>(kTimeout.count()));
     auto* c = request.get();
     if (!c) throw std::runtime_error("Cannot initialize update request");
     auto& t =
-        active_.emplace(c, Transfer{std::move(request), part, file_, cancel_, {}}).first->second;
+        active_.emplace(c, Transfer{std::move(request), part, file_, cancel_, source, probe, {}})
+            .first->second;
     auto set = [c](CURLoption option, auto value) {
       if (curl_easy_setopt(c, option, value) != CURLE_OK)
         throw std::runtime_error("Cannot configure update request");
@@ -353,10 +428,12 @@ class Download {
 #endif
     // Keep the fork's HTTPS_PROXY / NO_PROXY support for release assets.
     // An explicit in-app route always wins, including its credentials.
-    if (proxy_.url.empty() && (std::getenv("HTTPS_PROXY") || std::getenv("https_proxy"))) {
+#ifndef _WIN32
+    if (source == Source::Configured && proxy_.url.empty() && HasHttpsProxy()) {
       set(CURLOPT_PROXY, static_cast<const char*>(nullptr));
       set(CURLOPT_NOPROXY, static_cast<const char*>(nullptr));
     }
+#endif
     set(CURLOPT_MAXREDIRS, 1L);
     set(CURLOPT_USERAGENT, "CrossDesk");
     set(CURLOPT_LOW_SPEED_LIMIT, 1L);
@@ -392,7 +469,13 @@ class Download {
           " attempt=" + std::to_string(t.part.retries + 1) + " HTTP=" + std::to_string(status) +
           " curl=" + std::to_string(result) + " (" + curl_easy_strerror(result) + ")");
       // A short chunked response can end without a libcurl error.
-      if (valid || Transient(result, status)) {
+      const bool expired_mirror = t.source == Source::Mirror && (status == 404 || status == 410);
+      if (valid || Transient(result, status) || expired_mirror) {
+        // In-flight requests on an older route cannot consume another fallback.
+        // Respect server throttling and keep all previously completed ranges.
+        if (t.source == routes_.front() && (status < 400 || expired_mirror || status >= 500) &&
+            NextSource(routes_))
+          LogSource("Update switching to ");
         Retry(t, status, ranges);
       } else if (status >= 400) {
         throw std::runtime_error("Update download failed: HTTP " + std::to_string(status));
@@ -440,6 +523,7 @@ class Download {
   Clock::time_point deadline_, resume_{};
   PartialPackage& partial_;
   const DownloadCallbacks& callbacks_;
+  std::deque<Source>& routes_;
   Concurrency concurrency_;
   unsigned failures_ = 0;
   bool throttled_ = false;
@@ -468,8 +552,9 @@ void DownloadPackage(const Artifact& artifact, const fs::path& destination,
   if (!InitializeCurl()) throw std::runtime_error("Cannot initialize update download");
   const auto deadline = Clock::now() + kTimeout;
   PartialPackage partial(destination, artifact, callbacks);
+  auto routes = DownloadRoutes(artifact, proxy);
   const auto run = [&](bool ranges) {
-    return Download(artifact, proxy, progress, cancel, deadline, partial, callbacks).Run(ranges);
+    return Download(artifact, proxy, progress, cancel, deadline, partial, callbacks, routes).Run(ranges);
   };
   try {
     if (artifact.size <= kMiB || !run(true)) run(false);

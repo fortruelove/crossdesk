@@ -15,10 +15,17 @@ HttpsRequest MakeHttpsRequest(const HttpProxyRoute& proxy, const std::string& ur
   auto endpoint = proxy.url;
   if (endpoint.rfind("socks5://", 0) == 0) endpoint.replace(0, 9, "socks5h://");
   auto set = [c](CURLoption option, auto value) { return curl_easy_setopt(c, option, value) == CURLE_OK; };
-  // Honor the selected route even when the environment sets a proxy or no_proxy.
-  // An empty CURLOPT_PROXY explicitly requests a direct connection.
-  if (!set(CURLOPT_URL, url.c_str()) || !set(CURLOPT_PROXY, endpoint.c_str()) ||
-      !set(CURLOPT_NOPROXY, "") || !set(CURLOPT_NOSIGNAL, 1L) ||
+  // Explicit application routes take precedence. In automatic mode an empty
+  // endpoint forces direct access, and NO_PROXY still applies to system routes.
+  const char* address = endpoint.c_str();
+  const char* bypass = proxy.automatic ? nullptr : "";
+#ifdef _WIN32
+  if (endpoint.empty() && !proxy.automatic && HasHttpsProxy()) {
+    address = bypass = nullptr;
+  }
+#endif
+  if (!set(CURLOPT_URL, url.c_str()) || !set(CURLOPT_PROXY, address) ||
+      !set(CURLOPT_NOPROXY, bypass) || !set(CURLOPT_NOSIGNAL, 1L) ||
       !set(CURLOPT_FOLLOWLOCATION, redirects ? 1L : 0L) || !set(CURLOPT_MAXREDIRS, 4L) ||
       !set(CURLOPT_CONNECTTIMEOUT, 10L) || !set(CURLOPT_TIMEOUT, timeout_seconds) ||
       !set(CURLOPT_FAILONERROR, 1L)) return {};

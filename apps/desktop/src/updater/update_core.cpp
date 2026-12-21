@@ -84,6 +84,9 @@ Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_k
   artifact.filename = value.at("filename").get<std::string>();
   artifact.url = value.at("url").get<std::string>();
   artifact.sha256 = value.at("sha256").get<std::string>();
+  // This optional field is inside the exact payload verified above. Never use
+  // release descriptions or unsigned asset links to discover a mirror.
+  artifact.mirror = value.value("mirror", std::string{});
   if (!value.at("size").is_number_unsigned()) throw std::runtime_error("Invalid package size");
   artifact.size = value.at("size").get<std::uint64_t>();
   if (artifact.platform != platform || platform.find("portable") != std::string::npos ||
@@ -133,6 +136,19 @@ std::string PlatformKey(const fs::path& executable, bool portable) {
 }
 
 bool IsForkPackage(const Artifact& artifact) {
+  if (!artifact.mirror.empty()) {
+    const std::string_view url = artifact.mirror;
+    constexpr std::string_view scheme = "https://";
+    const auto path = url.find('/', scheme.size());
+    if (artifact.platform != "windows-x64" || url.substr(0, scheme.size()) != scheme ||
+        path == url.npos || path == scheme.size() || path > scheme.size() + 253 ||
+        url.substr(path) != "/crossdesk-updates/" + artifact.filename)
+      return false;
+    const auto host = url.substr(scheme.size(), path - scheme.size());
+    if (host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-") != host.npos ||
+        host.front() == '.' || host.back() == '.' || host.find("..") != host.npos)
+      return false;
+  }
   return !artifact.filename.empty() &&
          artifact.filename == ExpectedFilename(artifact.platform, artifact.version) &&
          artifact.url == PackageUrl(artifact.version, artifact.filename);

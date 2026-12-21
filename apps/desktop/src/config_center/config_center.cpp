@@ -845,6 +845,12 @@ HttpProxyRoute ConfigCenter::GetUpdateProxy() const {
     route.username = p.username;
     route.valid = route.valid && GetProxyPassword(p, route.password);
   }
+#ifdef _WIN32
+  if (route.valid && !p.Full() && !HasHttpsProxy()) {
+    route.automatic = true;
+    route.url = FixedSystemProxy().value_or("");
+  }
+#endif
   return route;
 }
 

@@ -220,7 +220,11 @@ UpdateCheckResult CheckUpdateViaProxy(const HttpProxyRoute& proxy) {
   const auto url = std::string("https://") + kUpdateServerHost +
                    "/repos/fortruelove/crossdesk/releases/latest";
   // Give a stalled connection one fresh attempt within the original budget.
-  // Both attempts use the same route, including an explicitly selected proxy.
+  // The small API request has a different bottleneck from release assets.
+  // Prefer the local network over a shared proxy's API quota, then try the
+  // detected proxy on a transient failure. Explicit selections stay pinned.
+  auto route = proxy;
+  if (route.automatic) route.url.clear();
   const auto deadline = Clock::now() + 15s;
   for (int attempt = 1; attempt <= 2; ++attempt) {
     const auto remaining =
@@ -229,7 +233,7 @@ UpdateCheckResult CheckUpdateViaProxy(const HttpProxyRoute& proxy) {
     const auto timeout = attempt == 1 ? 8s : remaining;
     // Discard any incomplete body before retrying on a new connection.
     std::string body;
-    auto request = MakeHttpsRequest(proxy, url, false, static_cast<long>(timeout.count()));
+    auto request = MakeHttpsRequest(route, url, false, static_cast<long>(timeout.count()));
     auto* c = request.get();
     if (!c || curl_easy_setopt(c, CURLOPT_USERAGENT, "CrossDesk") != CURLE_OK ||
         curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, AppendManifest) != CURLE_OK ||
@@ -260,6 +264,7 @@ UpdateCheckResult CheckUpdateViaProxy(const HttpProxyRoute& proxy) {
     curl_off_t retry_after = 0;
     curl_easy_getinfo(c, CURLINFO_RETRY_AFTER, &retry_after);
     if (attempt == 2 || retry_after > 0 || !CanRetryVersionRequest(code, status)) break;
+    if (route.automatic) route = proxy;
     std::this_thread::sleep_for(250ms);
   }
   return UpdateCheckError::Failed;

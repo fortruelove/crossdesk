@@ -1,7 +1,9 @@
 {
   "zh-CN": [
-    "1.7.13.4 更新内容",
+    "1.7.13.5 更新内容",
     "适配上游 CrossDesk 1.7.13-4-20261221。",
+    "Windows 安装版下载后续更新时，会比较 GitHub 直连、可用的系统代理和自有镜像，优先用更快的线路。未开代理也能使用镜像。手动指定的代理优先，远控和自托管设置保持不变。",
+    "1.7.13.4 更新内容",
     "Linux DEB 安装版开启「开机自启」后，可用原设备 ID 和连接密码远控 X11 登录界面。登录 Linux 后请用同一 ID 重新连接。",
     "麦克风共享首次连接默认关闭。成功共享后，下次连接同一台电脑时会自动尝试开启。如需保持关闭，请在断开前手动关闭共享。",
     "在画面设置中可选择「帧率优先」「画质优先」或「平衡」。桌面端会按设备记住选择。",
@@ -43,8 +45,10 @@
     "在 Windows 上升级时，若远程解锁组件正在使用，安装程序可延后更新该组件。收到重启提示后，可在方便时重启 Windows 完成更新。"
   ],
   "en-US": [
-    "What’s New in 1.7.13.4",
+    "What’s New in 1.7.13.5",
     "Updated to upstream CrossDesk 1.7.13-4-20261221.",
+    "For future updates, the Windows installer edition compares direct GitHub access, the system proxy when available, and our mirror. It uses the fastest response even without a proxy. Explicit proxy settings take priority. Remote sessions and self-hosting settings stay unchanged.",
+    "What’s New in 1.7.13.4",
     "Enable Auto Start on Linux DEB installations to control the X11 sign-in screen with your existing device ID and connection password. Reconnect with the same ID after signing in.",
     "Microphone sharing is off on the first connection. After you share successfully, CrossDesk tries to share again on your next connection to that computer. To keep it off, turn off sharing before disconnecting.",
     "Choose Smooth, Quality or Balanced in Video settings. The desktop app remembers your preference for each device.",
@@ -86,8 +90,10 @@
     "On Windows, the installer can defer updating the remote unlock component if it is in use. If prompted, restart Windows when convenient to finish the update."
   ],
   "zh-Hant": [
-    "1.7.13.4 更新內容",
+    "1.7.13.5 更新內容",
     "適配上游 CrossDesk 1.7.13-4-20261221。",
+    "Windows 安裝版下載後續更新時，會比較 GitHub 直連、可用的系統代理和自有鏡像，優先使用較快的線路。未開啟代理也能使用鏡像。手動指定的代理優先，遠端控制和自架伺服器設定維持不變。",
+    "1.7.13.4 更新內容",
     "Linux DEB 安裝版開啟「開機自啟」後，可用原裝置 ID 和連線密碼遠端操作 X11 登入畫面。登入 Linux 後請用相同 ID 重新連線。",
     "首次連線時預設關閉麥克風共享。成功共享後，下次連線到同一台電腦時會自動嘗試開啟。若要保持關閉，請在中斷連線前手動關閉共享。",
     "在畫面設定中可選擇「影格率優先」、「畫質優先」或「平衡」。桌面版會依裝置記住選擇。",
@@ -129,8 +135,10 @@
     "在 Windows 上升級時，若遠端解鎖元件正在使用中，可延後更新。若安裝程式提示需要重新啟動，可在方便時重新啟動 Windows 完成更新。"
   ],
   "ru-RU": [
-    "Что нового в версии 1.7.13.4",
+    "Что нового в версии 1.7.13.5",
     "Обновлено на основе CrossDesk 1.7.13-4-20261221.",
+    "При следующих обновлениях установленная версия для Windows выберет самый быстрый путь загрузки с GitHub напрямую, через системный прокси или с нашего зеркала. Зеркало доступно и без прокси. Явные настройки прокси имеют приоритет. Удалённый доступ и настройки своего сервера не меняются.",
+    "Что нового в версии 1.7.13.4",
     "В Linux при установке из DEB включите «Автозапуск» для управления экраном входа X11 с прежним ID и паролем подключения. После входа подключитесь снова с тем же ID.",
     "При первом подключении микрофон выключен. После успешной передачи звука CrossDesk попробует включить его при следующем подключении к этому компьютеру. Чтобы этого избежать, выключите микрофон перед отключением.",
     "В настройках видео выберите «Плавность», «Качество» или «Баланс». Настольное приложение запоминает выбор для каждого устройства.",
@@ -172,8 +180,10 @@
     "Если компонент удалённой разблокировки используется, установщик может отложить его обновление. При появлении соответствующего сообщения перезагрузите Windows в удобное время, чтобы завершить обновление."
   ],
   "ja": [
-    "1.7.13.4 の更新内容",
+    "1.7.13.5 の更新内容",
     "上流版 CrossDesk 1.7.13-4-20261221 に対応しました。",
+    "Windows インストール版では、次回から GitHub への直接接続、利用可能なシステムプロキシ、独自ミラーを比較し、速い経路で更新をダウンロードします。プロキシなしでもミラーを利用できます。手動で指定したプロキシを優先し、リモート操作や自前サーバーの設定は変更しません。",
+    "1.7.13.4 の更新内容",
     "Linux の DEB 版で「オートスタート」を有効にすると、従来のデバイス ID と接続パスワードで X11 のログイン画面を操作できます。ログイン後は同じ ID で再接続してください。",
     "初回接続時のマイク共有はオフです。共有に成功すると、次回同じパソコンへの接続時に共有を試みます。次回もオフにするには、切断前に共有をオフにしてください。",
     "映像設定で「滑らかさ」「画質」「バランス」を選択できます。デスクトップ版はデバイスごとに設定を記憶します。",
@@ -215,8 +225,10 @@
     "Windows でリモートロック解除コンポーネントが使用中の場合、更新を延期できるようになりました。再起動の案内が表示されたら、都合のよいときに Windows を再起動して更新を完了してください。"
   ],
   "ko": [
-    "1.7.13.4 업데이트 내용",
+    "1.7.13.5 업데이트 내용",
     "원본 CrossDesk 1.7.13-4-20261221을 기반으로 업데이트했습니다.",
+    "Windows 설치 버전은 다음 업데이트부터 GitHub 직접 연결, 사용 가능한 시스템 프록시, 자체 미러 중 가장 빠른 경로를 선택합니다. 프록시 없이도 미러를 쓸 수 있습니다. 직접 지정한 프록시가 우선하며 원격 제어 및 자체 서버 설정은 그대로 유지됩니다.",
+    "1.7.13.4 업데이트 내용",
     "Linux DEB 설치판에서 ‘자동 시작’을 켜면 기존 장치 ID와 연결 암호로 X11 로그인 화면을 제어할 수 있습니다. 로그인 후 같은 ID로 다시 연결하세요.",
     "첫 연결 시 마이크 공유는 꺼져 있습니다. 공유에 성공하면 다음에 같은 컴퓨터에 연결할 때 공유를 다시 시도합니다. 다음에 공유하지 않으려면 연결을 끊기 전에 직접 공유를 끄세요.",
     "영상 설정에서 ‘부드러움’, ‘화질’, ‘균형’ 중 하나를 선택할 수 있습니다. 데스크톱 앱은 장치별로 설정을 기억합니다.",
@@ -258,8 +270,10 @@
     "Windows에서 원격 잠금 해제 구성 요소가 사용 중이면 설치 프로그램이 해당 업데이트를 미룰 수 있습니다. 다시 시작하라는 안내가 표시되면 편한 시간에 Windows를 다시 시작해 업데이트를 완료하세요."
   ],
   "de": [
-    "Neuerungen in 1.7.13.4",
+    "Neuerungen in 1.7.13.5",
     "Aktualisiert auf Basis von CrossDesk 1.7.13-4-20261221.",
+    "Die installierte Windows-Version vergleicht bei künftigen Updates den direkten GitHub-Zugriff, den verfügbaren Systemproxy und unseren Spiegelserver. Sie wählt den schnellsten Weg, auch ohne Proxy. Manuell festgelegte Proxys haben Vorrang. Fernzugriff und eigene Servereinstellungen bleiben unverändert.",
+    "Neuerungen in 1.7.13.4",
     "Aktivieren Sie in der Linux-DEB-Version „Autostart“, um den X11-Anmeldebildschirm mit der bisherigen Geräte-ID und dem Verbindungspasswort zu bedienen. Verbinden Sie sich nach der Anmeldung erneut mit derselben ID.",
     "Bei der ersten Verbindung ist das Mikrofon aus. Nach erfolgreicher Freigabe versucht CrossDesk beim nächsten Verbinden mit demselben PC, es erneut freizugeben. Schalten Sie die Freigabe vor dem Trennen aus, wenn das Mikrofon aus bleiben soll.",
     "Wählen Sie in den Videoeinstellungen „Flüssig“, „Qualität“ oder „Balance“. Die Desktop-App speichert die Auswahl pro Gerät.",
@@ -301,8 +315,10 @@
     "Ist die Komponente zur Fernentsperrung in Gebrauch, kann das Installationsprogramm die Aktualisierung verschieben. Starten Sie Windows bei entsprechender Aufforderung zu einem passenden Zeitpunkt neu, um das Update abzuschließen."
   ],
   "fr": [
-    "Nouveautés de la version 1.7.13.4",
+    "Nouveautés de la version 1.7.13.5",
     "Mise à jour basée sur CrossDesk 1.7.13-4-20261221.",
+    "Pour les prochaines mises à jour, la version installée sous Windows choisira la voie la plus rapide entre GitHub en direct, le proxy système disponible et notre miroir. Le miroir fonctionne aussi sans proxy. Les réglages explicites du proxy restent prioritaires. L’accès distant et les réglages du serveur personnel restent inchangés.",
+    "Nouveautés de la version 1.7.13.4",
     "Sous Linux, activez « Démarrage automatique » dans la version DEB pour contrôler l’écran de connexion X11 avec votre ID et votre mot de passe habituels. Une fois la session ouverte, reconnectez-vous avec le même ID.",
     "Le micro est désactivé à la première connexion. Après un partage réussi, CrossDesk essaie de le partager à nouveau à la prochaine connexion à cet ordinateur. Pour le laisser désactivé, coupez le partage avant de vous déconnecter.",
     "Dans les réglages vidéo, choisissez « Fluidité », « Qualité » ou « Équilibré ». L’application de bureau mémorise ce choix pour chaque appareil.",
@@ -344,8 +360,10 @@
     "Si le composant de déverrouillage à distance est en cours d’utilisation, le programme d’installation peut reporter sa mise à jour. Si vous y êtes invité, redémarrez Windows à votre convenance pour la terminer."
   ],
   "es": [
-    "Novedades de la versión 1.7.13.4",
+    "Novedades de la versión 1.7.13.5",
     "Actualización basada en CrossDesk 1.7.13-4-20261221.",
+    "En las próximas actualizaciones, la versión instalada en Windows elegirá la vía más rápida entre GitHub directo, el proxy del sistema si está disponible y nuestro servidor espejo. El espejo también funciona sin proxy. El proxy configurado manualmente tiene prioridad. El acceso remoto y el servidor propio conservan sus ajustes.",
+    "Novedades de la versión 1.7.13.4",
     "En Linux, activa «Inicio automático» en la versión DEB para controlar la pantalla de inicio de sesión X11 con el ID y la contraseña de conexión habituales. Tras iniciar sesión, vuelve a conectarte con el mismo ID.",
     "El micrófono está desactivado en la primera conexión. Después de compartirlo, CrossDesk intentará activarlo la próxima vez que te conectes al mismo equipo. Si no quieres compartirlo, desactívalo antes de desconectarte.",
     "Elige «Fluidez», «Calidad» o «Equilibrado» en los ajustes de vídeo. La aplicación de escritorio recuerda la elección para cada dispositivo.",
@@ -387,8 +405,10 @@
     "Si el componente de desbloqueo remoto está en uso, el instalador puede aplazar su actualización. Si aparece el aviso, reinicia Windows cuando te resulte conveniente para completarla."
   ],
   "pt-BR": [
-    "Novidades da versão 1.7.13.4",
+    "Novidades da versão 1.7.13.5",
     "Atualização baseada no CrossDesk 1.7.13-4-20261221.",
+    "Nas próximas atualizações, a versão instalada no Windows escolherá a opção mais rápida entre o acesso direto ao GitHub, o proxy do sistema disponível e nosso espelho. O espelho também funciona sem proxy. O proxy configurado manualmente tem prioridade. O acesso remoto e o servidor próprio mantêm suas configurações.",
+    "Novidades da versão 1.7.13.4",
     "No Linux, ative “Início automático” na versão DEB para controlar a tela de login X11 com o ID e a senha de conexão atuais. Após o login, reconecte-se com o mesmo ID.",
     "O microfone começa desligado. Depois que você o compartilha, o CrossDesk tenta compartilhá-lo na próxima conexão com o mesmo computador. Para mantê-lo desligado, desative o compartilhamento antes de desconectar.",
     "Escolha “Fluidez”, “Qualidade” ou “Equilibrado” nas configurações de vídeo. O aplicativo para computador salva a preferência por dispositivo.",
@@ -430,8 +450,10 @@
     "Se o componente de desbloqueio remoto estiver em uso, o instalador poderá adiar a atualização dele. Se solicitado, reinicie o Windows quando for conveniente para concluir a atualização."
   ],
   "tr": [
-    "1.7.13.4 sürümündeki yenilikler",
+    "1.7.13.5 sürümündeki yenilikler",
     "CrossDesk 1.7.13-4-20261221 temel alınarak güncellendi.",
+    "Windows kurulum sürümü sonraki güncellemelerde doğrudan GitHub bağlantısı, kullanılabilir sistem proxy’si ve yansı sunucumuz arasından en hızlı yolu seçer. Yansı proxy olmadan da çalışır. Elle belirtilen proxy önceliklidir. Uzaktan erişim ve kendi sunucu ayarlarınız değişmez.",
+    "1.7.13.4 sürümündeki yenilikler",
     "Linux DEB sürümünde “Açılışta başlat” seçeneğini açarak X11 giriş ekranını mevcut cihaz kimliği ve bağlantı parolasıyla kontrol edebilirsiniz. Oturum açtıktan sonra aynı kimlikle yeniden bağlanın.",
     "İlk bağlantıda mikrofon paylaşımı kapalıdır. Başarılı bir paylaşımdan sonra CrossDesk aynı bilgisayara tekrar bağlandığınızda paylaşımı başlatmayı dener. Kapalı kalması için bağlantıyı kesmeden önce paylaşımı kapatın.",
     "Video ayarlarından “Akıcılık öncelikli”, “Görüntü kalitesi öncelikli” veya “Dengeli” seçeneğini kullanın. Masaüstü uygulaması seçiminizi her cihaz için kaydeder.",
@@ -473,8 +495,10 @@
     "Uzaktan kilit açma bileşeni kullanımdaysa yükleyici bileşenin güncellemesini erteleyebilir. Yeniden başlatma uyarısı görürseniz güncellemeyi tamamlamak için uygun olduğunuzda Windows’u yeniden başlatın."
   ],
   "he": [
-    "מה חדש בגרסה 1.7.13.4",
+    "מה חדש בגרסה 1.7.13.5",
     "עודכן על בסיס CrossDesk 1.7.13-4-20261221.",
+    "בעדכונים הבאים הגרסה המותקנת של Windows תבחר את המסלול המהיר ביותר בין חיבור ישיר ל־GitHub, שרת ה־Proxy של המערכת אם זמין ושרת המראה שלנו. המראה זמינה גם בלי Proxy. הגדרות Proxy ידניות מקבלות עדיפות. הגישה מרחוק והגדרות השרת הפרטי נשארות ללא שינוי.",
+    "מה חדש בגרסה 1.7.13.4",
     "בחבילת DEB של Linux, הפעילו את ״הפעלה אוטומטית״ כדי לשלוט במסך הכניסה של X11 באמצעות מזהה המכשיר וסיסמת החיבור הקיימים. לאחר הכניסה התחברו שוב עם אותו מזהה.",
     "שיתוף המיקרופון כבוי בחיבור הראשון. אחרי שיתוף מוצלח, CrossDesk ינסה לשתף שוב בחיבור הבא לאותו מחשב. כדי להשאיר את השיתוף כבוי, כבו אותו לפני הניתוק.",
     "בהגדרות הווידאו בחרו ״עדיפות לחלקות״, ״עדיפות לאיכות״ או ״מאוזן״. היישום למחשב זוכר את הבחירה לכל מכשיר.",
@@ -516,8 +540,10 @@
     "אם הרכיב לביטול נעילה מרחוק נמצא בשימוש, תוכנית ההתקנה יכולה לדחות את עדכונו. אם תתבקשו להפעיל מחדש את Windows, עשו זאת בזמן שנוח לכם כדי להשלים את העדכון."
   ],
   "vi": [
-    "Có gì mới trong phiên bản 1.7.13.4",
+    "Có gì mới trong phiên bản 1.7.13.5",
     "Cập nhật dựa trên CrossDesk 1.7.13-4-20261221.",
+    "Trong các lần cập nhật tiếp theo, bản cài đặt Windows sẽ chọn đường tải nhanh nhất giữa kết nối trực tiếp tới GitHub, proxy hệ thống nếu có và máy chủ bản sao của chúng tôi. Máy chủ bản sao vẫn hoạt động khi không có proxy. Proxy được chỉ định thủ công được ưu tiên. Cài đặt điều khiển từ xa và máy chủ riêng được giữ nguyên.",
+    "Có gì mới trong phiên bản 1.7.13.4",
     "Trên bản Linux DEB, bật “Tự khởi động cùng hệ thống” để điều khiển màn hình đăng nhập X11 bằng ID thiết bị và mật khẩu kết nối hiện tại. Sau khi đăng nhập, hãy kết nối lại bằng cùng ID.",
     "Chia sẻ micrô mặc định tắt ở lần kết nối đầu tiên. Sau khi chia sẻ thành công, CrossDesk sẽ thử chia sẻ lại khi bạn kết nối với máy đó lần sau. Nếu không muốn, hãy tắt chia sẻ trước khi ngắt kết nối.",
     "Chọn “Mượt”, “Ưu tiên chất lượng” hoặc “Cân bằng” trong cài đặt video. Ứng dụng máy tính ghi nhớ lựa chọn cho từng thiết bị.",
