@@ -21,7 +21,7 @@
 - 上游的升级下载器已移到 `updater/package_download.cpp`。版本查询固定用 `api.github.com/repos/fortruelove/crossdesk/releases/latest`，签名内的下载链接须与本仓库、标签和文件名逐字匹配。只有 GitHub 的发布附件存储可以接收一次 HTTPS 跳转。
 - 保留旧版能识别的末行 `crossdesk-windows-update` 注释。Windows 签名仍在顶层，另在 `linux-amd64` 字段放标准 DEB 的独立签名。Windows 便携包手动更新。此分支跳过上游的外部版本清单上传。
 - Intel 核显检测只影响自动渲染模式。上游新增的手动选择、无首帧和 Windows 10 Radeon 兼容逻辑保留。可用 `slint_stream_render_test` 验证不同标题栏高度的画面起点、按钮命中和连接面板交互。
-- 发布流程使用上游 `actions.lock` 固定的依赖版本。调整 Actions 时核对锁文件和版本号，并保留上游 `$/.github/actions/ensure-xmake` 的引用形式。Linux 构建使用已固定摘要的公开镜像，无需原作者的 Docker Hub 账号。
+- 发布流程使用上游 `actions.lock` 固定的依赖版本。调整 Actions 时核对锁文件和版本号，并保留上游 `$/.github/actions/ensure-xmake` 的引用形式。Linux 构建使用已固定摘要的公开镜像，无需原作者的 Docker Hub 账号。构建容器需要能读到当前检出的 Git 提交，发布前比对程序内的提交号。“关于”页的源码链接应指向本 fork 的实际提交。
 - Windows 本机构建若将 Xmake 缓存放在 Git 工作区内，可将 `GIT_CEILING_DIRECTORIES` 设置为该缓存的父目录。检查日志中的 `Skipped patch`，确保 libnice 和 websocketpp 的补丁全都应用。切换 MiniRTC 版本时应使用子模块指定的 LF 换行符。
 
 ## 合并新版上游时

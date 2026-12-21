@@ -239,7 +239,14 @@ jobs:
           key: ${{ steps.dependency-key.outputs.key }}
 
       - name: Build CrossDesk
-        run: xmake b -vy --root crossdesk
+        shell: bash
+        run: |
+          # Checkout's temporary Git configuration ends before xmake runs in
+          # the container. Trust only this checkout when reading its revision.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xmake b -vy --root crossdesk
+          grep -aFq "$GITHUB_SHA" build/linux/*/release/crossdesk
 
       - name: Install Linux headless runtime dependencies
         run: |
